@@ -120,7 +120,7 @@ class Ingredient(Base):
     pack_size = Column(Float, default=1.0)
     pack_unit = Column(String, default="pcs")
     min_stock = Column(Integer, default=0)  # par level in base units
-    current_stock = Column(Integer, default=0)
+    current_stock = Column(Float, default=0.0)
     cost_per_unit = Column(Integer, default=0)
     __table_args__ = (UniqueConstraint("tenant_id", "barcode"),)
 
@@ -171,7 +171,7 @@ class InventoryBatchLine(Base):
     menu_item_id = Column(Integer, ForeignKey("items.id"), nullable=True)
     recipe_id = Column(Integer, ForeignKey("recipes.id"), nullable=True)
     recipe_version = Column(Integer, nullable=True)
-    quantity = Column(Integer)  # base units for central/bazar, servings for sale
+    quantity = Column(Float)  # base units (int or float) for central/bazar, servings for sale
     pack_count = Column(Float, default=1.0)
     total_cost = Column(Integer, default=0)  # integer paisa paid for this line (Daily Bazar)
 
@@ -180,8 +180,8 @@ class StockLedger(Base):
     id = Column(Integer, primary_key=True)
     tenant_id = Column(Integer, index=True)
     bazar_item_id = Column(Integer, ForeignKey("ingredients.id"), index=True)
-    quantity = Column(Integer)  # + added, - removed (in base units)
-    type = Column(String, index=True)  # "central", "bazar", "sale", "reversal"
+    quantity = Column(Float)  # + added, - removed (int or float in base units)
+    type = Column(String, index=True)  # "central", "bazar", "sale", "wastage", "reversal"
     batch_id = Column(Integer, ForeignKey("inventory_batches.id"), nullable=True, index=True)
     ref_ledger_id = Column(Integer, nullable=True)
     date = Column(String, index=True)  # YYYY-MM-DD
@@ -195,7 +195,7 @@ class StockMovement(Base):
     tenant_id = Column(Integer, index=True)
     ingredient_id = Column(Integer, ForeignKey("ingredients.id"), index=True)
     movement_type = Column(String)  # "sale_deduction", "daily_bazar", "wastage", "adjustment"
-    qty_change = Column(Integer)
+    qty_change = Column(Float)
     unit = Column(String)
     cost_paisa = Column(Integer, default=0)
     ref_order_id = Column(Integer, nullable=True)

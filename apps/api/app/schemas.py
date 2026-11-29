@@ -85,7 +85,7 @@ class DailyBazarIn(BaseModel):
 
 class WastageIn(BaseModel):
     ingredient_id: int
-    qty_lost: int
+    qty_lost: float
     reason: str
     date: Optional[str] = None
 
@@ -174,7 +174,7 @@ class BatchCreateIn(BaseModel):
 class BatchLineIn(BaseModel):
     bazar_item_id: Optional[int] = None
     menu_item_id: Optional[int] = None
-    quantity: int  # base units for central/bazar, servings for sale
+    quantity: float  # base units (int or float) for central/bazar, servings for sale
     pack_count: float = 1.0
     total_cost: int = 0  # integer paisa paid for this line
 

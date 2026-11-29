@@ -5,14 +5,20 @@ import { IconAlert, IconClose, IconCheck, IconEdit, IconPlus, IconPrinter, IconS
 
 const todayISO = () => new Date().toISOString().slice(0, 10);
 
+const cleanNum = (v) => {
+  const n = Number(v || 0);
+  return Number.isFinite(n) ? Number(n.toFixed(3)) : 0;
+};
+
 const formatQty = (qty, baseUnit) => {
-  const n = Number(qty || 0);
+  const n = cleanNum(qty);
   if (baseUnit === "g" || baseUnit === "gm") {
     return `${n}gm`;
   }
   if (baseUnit === "ml") {
     if (Math.abs(n) >= 1000) {
-      return `${(n / 1000).toFixed(n % 1000 === 0 ? 0 : 2)}L (${n}ml)`;
+      const liters = Number((n / 1000).toFixed(3));
+      return `${liters}L (${n}ml)`;
     }
     return `${n}ml`;
   }
@@ -149,6 +155,8 @@ function BatchScannerView({ batchType, token, api, userRole, onChanged }) {
   const [showClearAuth, setShowClearAuth] = useState(false);
   const [showDeleteBatchAuth, setShowDeleteBatchAuth] = useState(false);
   const [showCameraScanner, setShowCameraScanner] = useState(false);
+  const [qtyDrafts, setQtyDrafts] = useState({}); // { [rowKey]: string }
+  const [qtyUnits, setQtyUnits] = useState({});   // { [rowKey]: "g" | "kg" | "ml" | "L" | "pcs" }
   const scanRef = useRef(null);
 
   const refocusScan = () => {
@@ -403,13 +411,40 @@ function BatchScannerView({ batchType, token, api, userRole, onChanged }) {
     refocusScan();
   };
 
+  const rowKeyFor = (l, idx) => `${isSale ? l.menu_item_id : l.bazar_item_id}-${idx}`;
+
+  const getDisplayUnit = (l, idx) => {
+    const key = rowKeyFor(l, idx);
+    if (qtyUnits[key]) return qtyUnits[key];
+    return l.base_unit === "g" || l.base_unit === "gm" ? "g" : l.base_unit === "ml" ? "ml" : "pcs";
+  };
+
+  const toDisplayVal = (baseQty, displayUnit) => {
+    const n = cleanNum(baseQty);
+    if (displayUnit === "kg" || displayUnit === "L") {
+      return cleanNum(n / 1000);
+    }
+    return n;
+  };
+
+  const toBaseVal = (valNum, displayUnit) => {
+    if (displayUnit === "kg" || displayUnit === "L") {
+      return cleanNum(valNum * 1000);
+    }
+    return cleanNum(valNum);
+  };
+
   const adjustLine = async (idx, delta) => {
     if (activeBatch?.status === "approved" && !editApprovedMode) return;
     const next = [...lines];
-    const step = isSale ? 1 : (next[idx].pack_size || 1);
-    const newQty = next[idx].quantity + delta * step;
+    const line = next[idx];
+    const unit = getDisplayUnit(line, idx);
+    const step = isSale ? 1 : (unit === "kg" || unit === "L" ? 500 : (line.pack_size || 1));
+    const newQty = cleanNum(Number(line.quantity || 0) + delta * step);
     if (newQty <= 0) return;
-    next[idx] = { ...next[idx], quantity: newQty };
+    next[idx] = { ...line, quantity: newQty };
+    const key = rowKeyFor(line, idx);
+    setQtyDrafts((prev) => { const c = { ...prev }; delete c[key]; return c; });
     if (editApprovedMode) {
       setLines(next);
     } else {
@@ -423,12 +458,19 @@ function BatchScannerView({ batchType, token, api, userRole, onChanged }) {
     refocusScan();
   };
 
-  const setManualQty = async (idx, valStr) => {
+  const commitManualQty = async (idx, rawStr, overrideUnit = null) => {
     if (activeBatch?.status === "approved" && !editApprovedMode) return;
-    const val = parseInt(valStr, 10);
-    if (!val || val <= 0) return;
+    const line = lines[idx];
+    if (!line) return;
+    const key = rowKeyFor(line, idx);
+    const unit = overrideUnit || getDisplayUnit(line, idx);
+    const parsed = isSale ? parseInt(rawStr, 10) : parseFloat(rawStr);
+    setQtyDrafts((prev) => { const c = { ...prev }; delete c[key]; return c; });
+    if (isNaN(parsed) || parsed <= 0) return;
+    const baseQty = isSale ? parsed : toBaseVal(parsed, unit);
+    if (baseQty <= 0) return;
     const next = [...lines];
-    next[idx] = { ...next[idx], quantity: val };
+    next[idx] = { ...line, quantity: baseQty };
     if (editApprovedMode) {
       setLines(next);
     } else {
@@ -767,14 +809,24 @@ function BatchScannerView({ batchType, token, api, userRole, onChanged }) {
               <thead>
                 <tr>
                   <th>Item</th>
-                  <th>{isSale ? "Servings" : "Quantity (Base Units)"}</th>
+                  <th>{isSale ? "Servings" : "Quantity (Integer or Decimal)"}</th>
                   {!isSale && <th>Price Paid (৳)</th>}
                   {isSale && <th>Ingredients Used</th>}
                   <th>Actions</th>
                 </tr>
               </thead>
               <tbody>
-                {lines.map((l, idx) => (
+                {lines.map((l, idx) => {
+                  const rKey = rowKeyFor(l, idx);
+                  const dispUnit = getDisplayUnit(l, idx);
+                  const dispVal = qtyDrafts[rKey] !== undefined ? qtyDrafts[rKey] : String(toDisplayVal(l.quantity, dispUnit));
+                  const unitChoices =
+                    l.base_unit === "g" || l.base_unit === "gm"
+                      ? ["g", "kg"]
+                      : l.base_unit === "ml"
+                      ? ["ml", "L"]
+                      : ["pcs"];
+                  return (
                   <tr key={idx}>
                     <td>
                       <b>{isSale ? l.name : formatBazarName(l.name, l.base_unit)}</b>
@@ -794,11 +846,34 @@ function BatchScannerView({ batchType, token, api, userRole, onChanged }) {
                         </button>
                         <input
                           type="number"
+                          step="any"
+                          inputMode="decimal"
+                          min="0"
                           disabled={isLocked}
-                          style={{ width: "90px", padding: "0.45rem", textAlign: "center", fontWeight: 700 }}
-                          value={l.quantity}
-                          onChange={(e) => setManualQty(idx, e.target.value)}
+                          style={{ width: "96px", padding: "0.45rem", textAlign: "center", fontWeight: 700 }}
+                          value={dispVal}
+                          onChange={(e) => setQtyDrafts((prev) => ({ ...prev, [rKey]: e.target.value }))}
+                          onBlur={(e) => commitManualQty(idx, e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter") {
+                              e.currentTarget.blur();
+                            }
+                          }}
                         />
+                        {!isSale && unitChoices.length > 1 && (
+                          <select
+                            disabled={isLocked}
+                            value={dispUnit}
+                            style={{ minHeight: "40px", padding: "0.35rem 0.5rem", fontWeight: 700, fontSize: "0.85rem" }}
+                            onChange={(e) => {
+                              const newU = e.target.value;
+                              setQtyUnits((prev) => ({ ...prev, [rKey]: newU }));
+                              setQtyDrafts((prev) => { const c = { ...prev }; delete c[rKey]; return c; });
+                            }}
+                          >
+                            {unitChoices.map((u) => <option key={u} value={u}>{u}</option>)}
+                          </select>
+                        )}
                         <button
                           disabled={isLocked}
                           style={{ minHeight: "40px", minWidth: "40px", fontSize: "1.1rem" }}
@@ -807,7 +882,7 @@ function BatchScannerView({ batchType, token, api, userRole, onChanged }) {
                           +
                         </button>
                         {!isSale && (
-                          <small style={{ color: "var(--gray)" }}>{formatQty(l.quantity, l.base_unit)}</small>
+                          <small style={{ color: "var(--gray)" }}>= {formatQty(l.quantity, l.base_unit)}</small>
                         )}
                       </div>
                     </td>
@@ -855,7 +930,8 @@ function BatchScannerView({ batchType, token, api, userRole, onChanged }) {
                       </button>
                     </td>
                   </tr>
-                ))}
+                  );
+                })}
               </tbody>
             </table>
             </div>
@@ -2718,8 +2794,8 @@ function WastageLogView({ token, api, userRole }) {
   const estLossPaisa = selectedItem && qtyLost ? Math.round(parseFloat(qtyLost || "0") * (selectedItem.cost_per_unit || 0)) : 0;
 
   const submit = async () => {
-    const qty = parseInt(qtyLost, 10);
-    if (!selectedId || !qty || qty <= 0) {
+    const qty = parseFloat(qtyLost);
+    if (!selectedId || isNaN(qty) || qty <= 0) {
       setMsg({ text: "Select an ingredient and enter a quantity greater than 0.", type: "error" });
       return;
     }
@@ -2804,8 +2880,10 @@ function WastageLogView({ token, api, userRole }) {
             <div style={{ display: "flex", gap: "0.5rem", alignItems: "center" }}>
               <input
                 type="number"
-                min="1"
-                placeholder={`e.g. ${selectedItem?.base_unit === "pcs" ? "2" : "100"}`}
+                step="any"
+                inputMode="decimal"
+                min="0"
+                placeholder={`e.g. ${selectedItem?.base_unit === "pcs" ? "1.5" : "100"}`}
                 value={qtyLost}
                 onChange={(e) => setQtyLost(e.target.value)}
                 style={{ flex: 1 }}

@@ -431,3 +431,31 @@ def test_wastage_bazar_weighted_cost_margin_and_onetime_opening_stock():
     ing_row = next(x for x in inv if x["id"] == ing_id)
     assert ing_row["wastage_total"] == 25
     assert ing_row["current_stock"] == 175  # 100 opening + 100 bazar - 25 wastage
+
+
+def test_floating_and_integer_opening_stock_quantities():
+    owner_h = get_headers("owner")
+    client.post("/inventory/clear", json={"scope": "central", "owner_password": "258000"}, headers=owner_h)
+
+    bc_g = f"ING-FLT-G-{uuid.uuid4().hex[:4].upper()}"
+    bc_p = f"ING-FLT-P-{uuid.uuid4().hex[:4].upper()}"
+    ing_g = client.post("/inventory", json={"name": "Float Beans", "unit": "g", "barcode": bc_g, "pack_size": 100, "min_stock": 10}, headers=owner_h).json()["id"]
+    ing_p = client.post("/inventory", json={"name": "Float Cake", "unit": "pcs", "barcode": bc_p, "pack_size": 1, "min_stock": 1}, headers=owner_h).json()["id"]
+
+    cb = client.post("/batches", json={"batch_type": "central"}, headers=owner_h).json()["id"]
+    r_upd = client.put(f"/batches/{cb}/lines", json={
+        "lines": [
+            {"bazar_item_id": ing_g, "quantity": 1250.5, "pack_count": 12.505},
+            {"bazar_item_id": ing_p, "quantity": 2.75, "pack_count": 2.75},
+        ]
+    }, headers=owner_h)
+    assert r_upd.status_code == 200
+    assert client.post(f"/batches/{cb}/approve", json={}, headers=owner_h).status_code == 200
+
+    inv = client.get("/inventory", headers=owner_h).json()
+    row_g = next(x for x in inv if x["id"] == ing_g)
+    row_p = next(x for x in inv if x["id"] == ing_p)
+    assert row_g["central_total"] == 1250.5
+    assert row_g["current_stock"] == 1250.5
+    assert row_p["central_total"] == 2.75
+    assert row_p["current_stock"] == 2.75

@@ -13,20 +13,20 @@ from app.models import (
     User,
 )
 from app.schemas import BatchCreateIn, BatchLinesUpdateIn, BatchApproveIn, OwnerActionIn
-from app.services.inventory_service import today_str, get_current_stock_map, get_approved_recipe
+from app.services.inventory_service import today_str, get_current_stock_map, get_approved_recipe, clean_qty
 
 router = APIRouter(prefix="/batches", tags=["batches"])
 
 VALID_BATCH_TYPES = {"central", "bazar", "sale"}
 
 
-def _apply_weighted_avg_cost(ing: Ingredient, prev_stock: int, added_qty: int, total_cost_paisa: int):
+def _apply_weighted_avg_cost(ing: Ingredient, prev_stock: float, added_qty: float, total_cost_paisa: int):
     """Update ingredient cost_per_unit (integer paisa per base unit) via weighted average."""
     if not ing or not total_cost_paisa or total_cost_paisa <= 0 or added_qty <= 0:
         return
-    base_stock = max(0, int(prev_stock or 0))
+    base_stock = max(0.0, float(prev_stock or 0))
     prev_val = base_stock * int(ing.cost_per_unit or 0)
-    new_qty = base_stock + int(added_qty)
+    new_qty = base_stock + float(added_qty)
     if new_qty > 0:
         ing.cost_per_unit = round((prev_val + int(total_cost_paisa)) / new_qty)
 
@@ -66,7 +66,7 @@ def _serialize_batch(db, tenant_id: int, batch: InventoryBatch, include_lines: b
                     "barcode": ing.barcode if ing else "",
                     "base_unit": ing.unit if ing else "",
                     "pack_size": int(ing.pack_size or 1) if ing else 1,
-                    "quantity": ln.quantity,
+                    "quantity": clean_qty(ln.quantity),
                     "pack_count": ln.pack_count,
                     "total_cost": int(getattr(ln, "total_cost", 0) or 0),
                     "cost_per_unit": int(ing.cost_per_unit or 0) if ing else 0,
@@ -212,7 +212,7 @@ def update_batch_lines(batch_id: int, b: BatchLinesUpdateIn, u=Depends(auth), db
                 tenant_id=u["tid"],
                 batch_id=batch.id,
                 bazar_item_id=ing.id,
-                quantity=ln.quantity,
+                quantity=clean_qty(ln.quantity),
                 pack_count=ln.pack_count,
                 total_cost=max(0, int(ln.total_cost or 0)),
             ))

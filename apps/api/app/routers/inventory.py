@@ -201,8 +201,9 @@ def record_wastage(b: WastageIn, u=Depends(auth), db=Depends(get_db)):
     if not b.reason or not b.reason.strip():
         raise HTTPException(400, "Reason is required for wastage/staff log")
 
-    qty = int(b.qty_lost)
-    cost = qty * int(ing.cost_per_unit or 0)
+    qty = round(float(b.qty_lost), 3)
+    qty = int(qty) if qty.is_integer() else qty
+    cost = round(qty * int(ing.cost_per_unit or 0))
     entry_date = (b.date or "").strip() or today_str()
 
     ledger_entry = StockLedger(

@@ -54,15 +54,23 @@ def convert_to_base_units(amount: float, unit: str, base_unit: str) -> int:
         raise HTTPException(400, f"Unsupported base unit '{base_unit}'")
 
 
-def get_current_stock_map(db, tenant_id: int) -> Dict[int, int]:
-    """Current stock per bazar item = SUM of ledger quantity."""
+def clean_qty(val):
+    """Return int when whole number, else float rounded to 3 decimal places."""
+    if val is None:
+        return 0
+    f = round(float(val), 3)
+    return int(f) if f.is_integer() else f
+
+
+def get_current_stock_map(db, tenant_id: int) -> Dict[int, float]:
+    """Current stock per bazar item = SUM of ledger quantity (supports int & float)."""
     rows = (
         db.query(StockLedger.bazar_item_id, func.coalesce(func.sum(StockLedger.quantity), 0))
         .filter(StockLedger.tenant_id == tenant_id)
         .group_by(StockLedger.bazar_item_id)
         .all()
     )
-    return {item_id: int(total or 0) for item_id, total in rows}
+    return {item_id: clean_qty(total or 0) for item_id, total in rows}
 
 
 def get_approved_recipe(db, tenant_id: int, item_id: int) -> Optional[Recipe]:
@@ -106,29 +114,29 @@ def get_inventory_summary(
     all_entries = ledger_q.all()
     reversed_ids = {e.ref_ledger_id for e in all_entries if e.type == "reversal" and e.ref_ledger_id}
 
-    by_type: Dict[int, Dict[str, int]] = {}
+    by_type: Dict[int, Dict[str, float]] = {}
     for e in all_entries:
         if e.type == "reversal":
-            by_type.setdefault(e.bazar_item_id, {})["reversal"] = by_type.get(e.bazar_item_id, {}).get("reversal", 0) + int(e.quantity or 0)
+            by_type.setdefault(e.bazar_item_id, {})["reversal"] = by_type.get(e.bazar_item_id, {}).get("reversal", 0) + float(e.quantity or 0)
             continue
         if e.id in reversed_ids:
             continue
-        by_type.setdefault(e.bazar_item_id, {})[e.type] = by_type.get(e.bazar_item_id, {}).get(e.type, 0) + int(e.quantity or 0)
+        by_type.setdefault(e.bazar_item_id, {})[e.type] = by_type.get(e.bazar_item_id, {}).get(e.type, 0) + float(e.quantity or 0)
 
     result = []
     for ing in ings:
         tmap = by_type.get(ing.id, {})
-        central_total = tmap.get("central", 0)
-        bazar_total = tmap.get("bazar", 0)
+        central_total = clean_qty(tmap.get("central", 0))
+        bazar_total = clean_qty(tmap.get("bazar", 0))
         sale_raw = tmap.get("sale", 0)  # negative in ledger
-        sale_total = -sale_raw if sale_raw < 0 else sale_raw
+        sale_total = clean_qty(-sale_raw if sale_raw < 0 else sale_raw)
         wastage_raw = tmap.get("wastage", 0)  # negative in ledger
-        wastage_total = -wastage_raw if wastage_raw < 0 else wastage_raw
-        reversal_total = tmap.get("reversal", 0)
-        current_stock = current_map.get(ing.id, 0)
+        wastage_total = clean_qty(-wastage_raw if wastage_raw < 0 else wastage_raw)
+        reversal_total = clean_qty(tmap.get("reversal", 0))
+        current_stock = clean_qty(current_map.get(ing.id, 0))
         min_stock = ing.min_stock or 0
         is_low = current_stock < min_stock
-        suggested_buy = max(0, min_stock - current_stock) if is_low else 0
+        suggested_buy = clean_qty(max(0, min_stock - current_stock)) if is_low else 0
 
         result.append({
             "id": ing.id,
