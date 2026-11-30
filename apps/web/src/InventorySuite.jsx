@@ -158,6 +158,13 @@ function BatchScannerView({ batchType, token, api, userRole, onChanged }) {
   const [qtyDrafts, setQtyDrafts] = useState({}); // { [rowKey]: string }
   const [qtyUnits, setQtyUnits] = useState({});   // { [rowKey]: "g" | "kg" | "ml" | "L" | "pcs" }
   const scanRef = useRef(null);
+  const linesRef = useRef([]);
+  const activeBatchRef = useRef(null);
+  const syncChainRef = useRef(Promise.resolve());
+  const pendingSyncsRef = useRef(0);
+
+  linesRef.current = lines;
+  activeBatchRef.current = activeBatch;
 
   const refocusScan = () => {
     setTimeout(() => scanRef.current?.focus(), 20);
@@ -187,23 +194,50 @@ function BatchScannerView({ batchType, token, api, userRole, onChanged }) {
     refocusScan();
   }, [batchType, token]);
 
-  // Keep scan box focused when no other input/select is active
+  // Global hardware laser scanner capture (works spontaneously even if input isn't focused)
+  const handleScanRef = useRef(null);
   useEffect(() => {
-    const id = setInterval(() => {
+    let buffer = "";
+    let lastKeyTime = 0;
+
+    const onGlobalKeyDown = (e) => {
       const tag = document.activeElement?.tagName;
-      if (tag !== "INPUT" && tag !== "SELECT" && tag !== "TEXTAREA") {
-        scanRef.current?.focus();
+      if (tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA") return;
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+
+      const now = Date.now();
+      if (now - lastKeyTime > 120) {
+        buffer = "";
       }
-    }, 1500);
-    return () => clearInterval(id);
+      lastKeyTime = now;
+
+      if (e.key === "Enter") {
+        if (buffer.length >= 3) {
+          e.preventDefault();
+          const code = buffer;
+          buffer = "";
+          handleScanRef.current?.(code);
+        } else {
+          buffer = "";
+        }
+      } else if (e.key.length === 1) {
+        buffer += e.key;
+      }
+    };
+
+    window.addEventListener("keydown", onGlobalKeyDown);
+    return () => window.removeEventListener("keydown", onGlobalKeyDown);
   }, []);
 
   const ensureDraftBatch = async () => {
-    if (activeBatch && activeBatch.status === "draft") return activeBatch;
+    if (activeBatchRef.current && activeBatchRef.current.status === "draft") {
+      return activeBatchRef.current;
+    }
     const created = await api("/batches", token, {
       batch_type: batchType,
       batch_date: hasDate ? batchDate : todayISO(),
     });
+    activeBatchRef.current = created;
     setActiveBatch(created);
     return created;
   };
@@ -225,11 +259,33 @@ function BatchScannerView({ batchType, token, api, userRole, onChanged }) {
       ...(ownerPassword ? { owner_password: ownerPassword } : {}),
     };
     const updated = await api(`/batches/${batchObj.id}/lines`, token, payload, "PUT");
+    activeBatchRef.current = updated;
     setActiveBatch(updated);
-    setLines(updated.lines || []);
+    // Only replace local lines when no newer optimistic scan is still queued
+    if (pendingSyncsRef.current <= 1) {
+      linesRef.current = updated.lines || [];
+      setLines(updated.lines || []);
+    }
     loadData();
     onChanged?.();
     return updated;
+  };
+
+  const enqueueOptimisticSync = (nextLines) => {
+    linesRef.current = nextLines;
+    setLines(nextLines);
+    pendingSyncsRef.current += 1;
+    syncChainRef.current = syncChainRef.current
+      .then(async () => {
+        const batchObj = await ensureDraftBatch();
+        await syncLinesToServer(batchObj, linesRef.current);
+      })
+      .catch((e) => {
+        setMsg({ text: e.message, type: "error" });
+      })
+      .finally(() => {
+        pendingSyncsRef.current = Math.max(0, pendingSyncsRef.current - 1);
+      });
   };
 
   const openBatch = async (id) => {
@@ -274,12 +330,12 @@ function BatchScannerView({ batchType, token, api, userRole, onChanged }) {
 
     // Quantity modifier barcodes
     if (code.startsWith("QTY-")) {
-      if (lines.length === 0) {
+      if (linesRef.current.length === 0) {
         setMsg({ text: "Scan an item first before scanning a quantity code.", type: "error" });
         refocusScan();
         return;
       }
-      const next = [...lines];
+      const next = [...linesRef.current];
       const last = { ...next[next.length - 1] };
 
       if (isSale) {
@@ -319,16 +375,12 @@ function BatchScannerView({ batchType, token, api, userRole, onChanged }) {
 
       next[next.length - 1] = last;
       if (editApprovedMode) {
+        linesRef.current = next;
         setLines(next);
         setMsg({ text: `Applied ${code} to ${last.name} (unsaved — click Save Approved Changes)`, type: "info" });
       } else {
-        try {
-          const batchObj = await ensureDraftBatch();
-          await syncLinesToServer(batchObj, next);
-          setMsg({ text: `Applied ${code} to ${last.name}`, type: "info" });
-        } catch (e) {
-          setMsg({ text: e.message, type: "error" });
-        }
+        setMsg({ text: `Applied ${code} to ${last.name}`, type: "info" });
+        enqueueOptimisticSync(next);
       }
       refocusScan();
       return;
@@ -348,7 +400,7 @@ function BatchScannerView({ batchType, token, api, userRole, onChanged }) {
         return;
       }
 
-      const next = [...lines];
+      const next = [...linesRef.current];
       const idx = next.findIndex((l) => l.menu_item_id === matched.id);
       if (idx >= 0) {
         next[idx] = { ...next[idx], quantity: next[idx].quantity + 1 };
@@ -356,16 +408,12 @@ function BatchScannerView({ batchType, token, api, userRole, onChanged }) {
         next.push({ menu_item_id: matched.id, name: matched.name, barcode: matched.barcode, quantity: 1 });
       }
       if (editApprovedMode) {
+        linesRef.current = next;
         setLines(next);
         setMsg({ text: `Scanned: ${matched.name} (+1 serving — unsaved)`, type: "info" });
       } else {
-        try {
-          const batchObj = await ensureDraftBatch();
-          await syncLinesToServer(batchObj, next);
-          setMsg({ text: `Scanned: ${matched.name} (+1 serving)`, type: "info" });
-        } catch (e) {
-          setMsg({ text: e.message, type: "error" });
-        }
+        setMsg({ text: `Scanned: ${matched.name} (+1 serving)`, type: "info" });
+        enqueueOptimisticSync(next);
       }
     } else {
       const matched = bazarItems.find((i) => i.barcode && i.barcode.toUpperCase() === code);
@@ -376,12 +424,12 @@ function BatchScannerView({ batchType, token, api, userRole, onChanged }) {
       }
 
       const packSize = matched.pack_size || 1;
-      const next = [...lines];
+      const next = [...linesRef.current];
       const idx = next.findIndex((l) => l.bazar_item_id === matched.id);
       if (idx >= 0) {
         next[idx] = {
           ...next[idx],
-          quantity: next[idx].quantity + packSize,
+          quantity: cleanNum(Number(next[idx].quantity || 0) + packSize),
           pack_count: (next[idx].pack_count || 1) + 1,
         };
       } else {
@@ -393,23 +441,21 @@ function BatchScannerView({ batchType, token, api, userRole, onChanged }) {
           pack_size: packSize,
           quantity: packSize,
           pack_count: 1,
+          total_cost: 0,
         });
       }
       if (editApprovedMode) {
+        linesRef.current = next;
         setLines(next);
         setMsg({ text: `Scanned: ${matched.name} (+${formatQty(packSize, matched.base_unit)} — unsaved)`, type: "info" });
       } else {
-        try {
-          const batchObj = await ensureDraftBatch();
-          await syncLinesToServer(batchObj, next);
-          setMsg({ text: `Scanned: ${matched.name} (+${formatQty(packSize, matched.base_unit)})`, type: "info" });
-        } catch (e) {
-          setMsg({ text: e.message, type: "error" });
-        }
+        setMsg({ text: `Scanned: ${matched.name} (+${formatQty(packSize, matched.base_unit)})`, type: "info" });
+        enqueueOptimisticSync(next);
       }
     }
     refocusScan();
   };
+  handleScanRef.current = handleScan;
 
   const rowKeyFor = (l, idx) => `${isSale ? l.menu_item_id : l.bazar_item_id}-${idx}`;
 
