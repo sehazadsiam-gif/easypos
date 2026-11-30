@@ -516,3 +516,38 @@ def test_opening_stock_reconciliation_and_date_filter():
     batch_after = client.get(f"/batches/{cb}", headers=owner_h).json()
     assert len(batch_after["lines"]) == 0
 
+
+def test_duplicate_batch_lines_deduplicated():
+    owner_h = get_headers("owner")
+    client.post("/inventory/clear", json={"scope": "central", "owner_password": "258000"}, headers=owner_h)
+
+    bc = f"ING-DUP-{uuid.uuid4().hex[:4].upper()}"
+    ing_id = client.post(
+        "/inventory",
+        json={"name": "Dedup Flour", "unit": "g", "barcode": bc, "pack_size": 100, "min_stock": 100},
+        headers=owner_h,
+    ).json()["id"]
+
+    cb = client.post("/batches", json={"batch_type": "central"}, headers=owner_h).json()["id"]
+    # Submit duplicate rows for the same item; API must deduplicate to 1 row keeping latest qty
+    r_upd = client.put(
+        f"/batches/{cb}/lines",
+        json={
+            "lines": [
+                {"bazar_item_id": ing_id, "quantity": 3000, "pack_count": 30},
+                {"bazar_item_id": ing_id, "quantity": 3000, "pack_count": 30},
+                {"bazar_item_id": ing_id, "quantity": 3000, "pack_count": 30},
+            ]
+        },
+        headers=owner_h,
+    )
+    assert r_upd.status_code == 200
+    assert len(r_upd.json()["lines"]) == 1
+
+    assert client.post(f"/batches/{cb}/approve", json={}, headers=owner_h).status_code == 200
+    inv = client.get("/inventory", headers=owner_h).json()
+    row = next(x for x in inv if x["id"] == ing_id)
+    assert row["central_total"] == 3000
+    assert row["current_stock"] == 3000
+
+

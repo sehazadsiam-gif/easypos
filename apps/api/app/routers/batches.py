@@ -176,11 +176,21 @@ def create_batch(b: BatchCreateIn, u=Depends(auth), db=Depends(get_db)):
     return _serialize_batch(db, u["tid"], batch, include_lines=True)
 
 
+def _get_batch_locked(db, tenant_id: int, batch_id: int):
+    """Fetch a batch with row-level lock (FOR UPDATE on PostgreSQL) to prevent concurrent line duplication or double-approval."""
+    return (
+        db.query(InventoryBatch)
+        .filter_by(tenant_id=tenant_id, id=batch_id)
+        .with_for_update()
+        .first()
+    )
+
+
 @router.put("/{batch_id}/lines")
 def update_batch_lines(batch_id: int, b: BatchLinesUpdateIn, u=Depends(auth), db=Depends(get_db)):
     apply_postgres_rls(db, u["tid"])
-    batch = db.get(InventoryBatch, batch_id)
-    if not batch or batch.tenant_id != u["tid"]:
+    batch = _get_batch_locked(db, u["tid"], batch_id)
+    if not batch:
         raise HTTPException(404, "Batch not found")
 
     is_approved_edit = batch.status != "draft"
@@ -197,14 +207,23 @@ def update_batch_lines(batch_id: int, b: BatchLinesUpdateIn, u=Depends(auth), db
     if b.allow_negative_stock is not None:
         batch.allow_negative_stock = b.allow_negative_stock
 
-    new_lines = []
+    # Deduplicate incoming lines by item ID (keep latest entry per item) to guarantee 1 row per item per batch
+    deduped_in = {}
     for ln in b.lines:
         if ln.quantity <= 0:
             raise HTTPException(400, "Line quantity must be greater than zero")
-
         if batch.batch_type in ("central", "bazar"):
             if not ln.bazar_item_id:
                 raise HTTPException(400, "bazar_item_id is required")
+            deduped_in[("bazar", ln.bazar_item_id)] = ln
+        else:
+            if not ln.menu_item_id:
+                raise HTTPException(400, "menu_item_id is required")
+            deduped_in[("menu", ln.menu_item_id)] = ln
+
+    new_lines = []
+    for ln in deduped_in.values():
+        if batch.batch_type in ("central", "bazar"):
             ing = db.get(Ingredient, ln.bazar_item_id)
             if not ing or ing.tenant_id != u["tid"]:
                 raise HTTPException(404, f"Bazar item {ln.bazar_item_id} not found")
@@ -217,8 +236,6 @@ def update_batch_lines(batch_id: int, b: BatchLinesUpdateIn, u=Depends(auth), db
                 total_cost=max(0, int(ln.total_cost or 0)),
             ))
         else:
-            if not ln.menu_item_id:
-                raise HTTPException(400, "menu_item_id is required")
             it = db.get(Item, ln.menu_item_id)
             if not it or it.tenant_id != u["tid"]:
                 raise HTTPException(404, f"Menu item {ln.menu_item_id} not found")
@@ -335,8 +352,8 @@ def approve_batch(batch_id: int, b: BatchApproveIn, u=Depends(auth), db=Depends(
         raise HTTPException(403, "Only manager or owner can approve batches")
     apply_postgres_rls(db, u["tid"])
 
-    batch = db.get(InventoryBatch, batch_id)
-    if not batch or batch.tenant_id != u["tid"]:
+    batch = _get_batch_locked(db, u["tid"], batch_id)
+    if not batch:
         raise HTTPException(404, "Batch not found")
     if batch.status != "draft":
         raise HTTPException(400, "Batch is already approved and locked")
@@ -351,9 +368,24 @@ def approve_batch(batch_id: int, b: BatchApproveIn, u=Depends(auth), db=Depends(
                 "Opening Stock is one-time only and is already approved. Edit it with Owner Password or use Daily Bazar for new stock.",
             )
 
-    lines = db.query(InventoryBatchLine).filter_by(tenant_id=u["tid"], batch_id=batch.id).all()
-    if not lines:
+    raw_lines = db.query(InventoryBatchLine).filter_by(tenant_id=u["tid"], batch_id=batch.id).order_by(InventoryBatchLine.id.asc()).all()
+    if not raw_lines:
         raise HTTPException(400, "Cannot approve an empty batch")
+
+    # Deduplicate any duplicate lines before posting to StockLedger (keep latest row per item)
+    unique_map = {}
+    dup_ids = []
+    for ln in raw_lines:
+        key = ("bazar", ln.bazar_item_id) if batch.batch_type in ("central", "bazar") else ("menu", ln.menu_item_id)
+        if key in unique_map:
+            dup_ids.append(unique_map[key].id)
+        unique_map[key] = ln
+    if dup_ids:
+        db.query(InventoryBatchLine).filter(
+            InventoryBatchLine.tenant_id == u["tid"],
+            InventoryBatchLine.id.in_(dup_ids),
+        ).delete(synchronize_session=False)
+    lines = list(unique_map.values())
 
     if batch.batch_type in ("central", "bazar"):
         stock_map_before = get_current_stock_map(db, u["tid"])
