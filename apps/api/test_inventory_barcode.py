@@ -459,3 +459,60 @@ def test_floating_and_integer_opening_stock_quantities():
     assert row_g["current_stock"] == 1250.5
     assert row_p["central_total"] == 2.75
     assert row_p["current_stock"] == 2.75
+
+
+def test_opening_stock_reconciliation_and_date_filter():
+    owner_h = get_headers("owner")
+    client.post("/inventory/clear", json={"scope": "central", "owner_password": "258000"}, headers=owner_h)
+
+    bc = f"ING-REC-{uuid.uuid4().hex[:4].upper()}"
+    ing_id = client.post(
+        "/inventory",
+        json={"name": "Reconcile Chicken", "unit": "g", "barcode": bc, "pack_size": 100, "min_stock": 100},
+        headers=owner_h,
+    ).json()["id"]
+
+    # 1. Approve Opening Stock on an earlier date (2026-11-01)
+    cb = client.post("/batches", json={"batch_type": "central", "batch_date": "2026-11-01"}, headers=owner_h).json()["id"]
+    client.put(
+        f"/batches/{cb}/lines",
+        json={"lines": [{"bazar_item_id": ing_id, "quantity": 500, "pack_count": 5}]},
+        headers=owner_h,
+    )
+    assert client.post(f"/batches/{cb}/approve", json={}, headers=owner_h).status_code == 200
+
+    # 2. Owner edits approved Opening Stock to 750g
+    r_edit = client.put(
+        f"/batches/{cb}/lines",
+        json={
+            "lines": [{"bazar_item_id": ing_id, "quantity": 750, "pack_count": 7.5}],
+            "owner_password": "258000",
+        },
+        headers=owner_h,
+    )
+    assert r_edit.status_code == 200
+
+    # Date-filtered Inventory on 2026-11-01 must show exactly 750 (never double-counted 1250)
+    inv_filtered = client.get("/inventory?start_date=2026-11-01&end_date=2026-11-01", headers=owner_h).json()
+    row = next(x for x in inv_filtered if x["id"] == ing_id)
+    assert row["central_total"] == 750
+    assert row["current_stock"] == 750
+
+    # 3. Reversing the active ledger entry also removes/updates the Opening Stock batch line
+    ledger = client.get(f"/inventory/ledger?bazar_item_id={ing_id}&type=central", headers=owner_h).json()
+    active_entry = next(e for e in ledger if e["quantity"] == 750)
+    r_rev = client.post(
+        f"/inventory/ledger/{active_entry['id']}/reverse",
+        json={"reason": "Wrong item counted", "owner_password": "258000"},
+        headers=owner_h,
+    )
+    assert r_rev.status_code == 200
+
+    inv_after = client.get("/inventory", headers=owner_h).json()
+    row_after = next(x for x in inv_after if x["id"] == ing_id)
+    assert row_after["central_total"] == 0
+    assert row_after["current_stock"] == 0
+
+    batch_after = client.get(f"/batches/{cb}", headers=owner_h).json()
+    assert len(batch_after["lines"]) == 0
+

@@ -160,11 +160,15 @@ function BatchScannerView({ batchType, token, api, userRole, onChanged }) {
   const scanRef = useRef(null);
   const linesRef = useRef([]);
   const activeBatchRef = useRef(null);
+  const qtyDraftsRef = useRef({});
+  const qtyUnitsRef = useRef({});
   const syncChainRef = useRef(Promise.resolve());
   const pendingSyncsRef = useRef(0);
 
   linesRef.current = lines;
   activeBatchRef.current = activeBatch;
+  qtyDraftsRef.current = qtyDrafts;
+  qtyUnitsRef.current = qtyUnits;
 
   const refocusScan = () => {
     setTimeout(() => scanRef.current?.focus(), 20);
@@ -480,10 +484,33 @@ function BatchScannerView({ batchType, token, api, userRole, onChanged }) {
     return cleanNum(valNum);
   };
 
-  const adjustLine = async (idx, delta) => {
-    if (activeBatch?.status === "approved" && !editApprovedMode) return;
-    const next = [...lines];
+  const flushDraftsIntoLines = (sourceLines = linesRef.current) => {
+    const drafts = qtyDraftsRef.current;
+    const units = qtyUnitsRef.current;
+    let changed = false;
+    const next = sourceLines.map((line, idx) => {
+      const key = rowKeyFor(line, idx);
+      if (drafts[key] === undefined) return line;
+      const unit = units[key] || (line.base_unit === "g" || line.base_unit === "gm" ? "g" : line.base_unit === "ml" ? "ml" : "pcs");
+      const parsed = isSale ? parseInt(drafts[key], 10) : parseFloat(drafts[key]);
+      if (isNaN(parsed) || parsed <= 0) return line;
+      const baseQty = isSale ? parsed : toBaseVal(parsed, unit);
+      if (baseQty <= 0 || baseQty === line.quantity) return line;
+      changed = true;
+      return { ...line, quantity: baseQty };
+    });
+    if (Object.keys(drafts).length > 0) {
+      qtyDraftsRef.current = {};
+      setQtyDrafts({});
+    }
+    return { next, changed };
+  };
+
+  const adjustLine = (idx, delta) => {
+    if (activeBatchRef.current?.status === "approved" && !editApprovedMode) return;
+    const next = [...linesRef.current];
     const line = next[idx];
+    if (!line) return;
     const unit = getDisplayUnit(line, idx);
     const step = isSale ? 1 : (unit === "kg" || unit === "L" ? 500 : (line.pack_size || 1));
     const newQty = cleanNum(Number(line.quantity || 0) + delta * step);
@@ -492,21 +519,17 @@ function BatchScannerView({ batchType, token, api, userRole, onChanged }) {
     const key = rowKeyFor(line, idx);
     setQtyDrafts((prev) => { const c = { ...prev }; delete c[key]; return c; });
     if (editApprovedMode) {
+      linesRef.current = next;
       setLines(next);
     } else {
-      try {
-        const batchObj = await ensureDraftBatch();
-        await syncLinesToServer(batchObj, next);
-      } catch (e) {
-        setMsg({ text: e.message, type: "error" });
-      }
+      enqueueOptimisticSync(next);
     }
     refocusScan();
   };
 
-  const commitManualQty = async (idx, rawStr, overrideUnit = null) => {
-    if (activeBatch?.status === "approved" && !editApprovedMode) return;
-    const line = lines[idx];
+  const commitManualQty = (idx, rawStr, overrideUnit = null) => {
+    if (activeBatchRef.current?.status === "approved" && !editApprovedMode) return;
+    const line = linesRef.current[idx];
     if (!line) return;
     const key = rowKeyFor(line, idx);
     const unit = overrideUnit || getDisplayUnit(line, idx);
@@ -515,81 +538,86 @@ function BatchScannerView({ batchType, token, api, userRole, onChanged }) {
     if (isNaN(parsed) || parsed <= 0) return;
     const baseQty = isSale ? parsed : toBaseVal(parsed, unit);
     if (baseQty <= 0) return;
-    const next = [...lines];
+    const next = [...linesRef.current];
     next[idx] = { ...line, quantity: baseQty };
     if (editApprovedMode) {
+      linesRef.current = next;
       setLines(next);
     } else {
-      try {
-        const batchObj = await ensureDraftBatch();
-        await syncLinesToServer(batchObj, next);
-      } catch (e) {
-        setMsg({ text: e.message, type: "error" });
-      }
+      enqueueOptimisticSync(next);
     }
   };
 
-  const setLineCost = async (idx, takaStr) => {
-    if (activeBatch?.status === "approved" && !editApprovedMode) return;
+  const setLineCost = (idx, takaStr) => {
+    if (activeBatchRef.current?.status === "approved" && !editApprovedMode) return;
     const parsed = takaStr === "" ? 0 : parseFloat(takaStr);
     if (isNaN(parsed) || parsed < 0) return;
     const costPaisa = Math.round(parsed * 100);
-    const next = [...lines];
+    const next = [...linesRef.current];
+    if (!next[idx]) return;
     next[idx] = { ...next[idx], total_cost: costPaisa };
-    setLines(next);
-    if (!editApprovedMode && activeBatch && activeBatch.status === "draft") {
-      try {
-        await syncLinesToServer(activeBatch, next);
-      } catch (e) {
-        setMsg({ text: e.message, type: "error" });
-      }
+    if (editApprovedMode) {
+      linesRef.current = next;
+      setLines(next);
+    } else {
+      enqueueOptimisticSync(next);
     }
   };
 
-  const removeLine = async (idx) => {
-    if (activeBatch?.status === "approved" && !editApprovedMode) return;
-    const next = lines.filter((_, i) => i !== idx);
+  const removeLine = (idx) => {
+    if (activeBatchRef.current?.status === "approved" && !editApprovedMode) return;
+    const next = linesRef.current.filter((_, i) => i !== idx);
     if (editApprovedMode) {
+      linesRef.current = next;
       setLines(next);
     } else {
-      try {
-        const batchObj = await ensureDraftBatch();
-        await syncLinesToServer(batchObj, next);
-      } catch (e) {
-        setMsg({ text: e.message, type: "error" });
-      }
+      enqueueOptimisticSync(next);
     }
     refocusScan();
   };
 
   const saveApprovedChanges = async (ownerPassword) => {
-    if (!activeBatch || lines.length === 0) {
+    const { next: flushedLines } = flushDraftsIntoLines(linesRef.current);
+    linesRef.current = flushedLines;
+    setLines(flushedLines);
+    const batchObj = activeBatchRef.current;
+    if (!batchObj || flushedLines.length === 0) {
       throw new Error("Approved batch must have at least one line.");
     }
-    await syncLinesToServer(activeBatch, lines, allowNegative, ownerPassword);
+    await syncLinesToServer(batchObj, flushedLines, allowNegative, ownerPassword);
     setEditApprovedMode(false);
     setShowOwnerAuth(false);
-    setMsg({ text: `Approved Batch #${activeBatch.id} updated with Owner authorization (ledger reconciled).`, type: "info" });
+    setMsg({ text: `Approved Batch #${batchObj.id} updated with Owner authorization (ledger reconciled).`, type: "info" });
     refocusScan();
   };
 
   const approveBatch = async () => {
-    if (!activeBatch || lines.length === 0) {
+    const { next: flushedLines, changed } = flushDraftsIntoLines(linesRef.current);
+    if (changed) {
+      enqueueOptimisticSync(flushedLines);
+    }
+    // Wait for all queued scan/manual-edit syncs to reach the server before approving
+    await syncChainRef.current;
+
+    const batchObj = activeBatchRef.current;
+    if (!batchObj || linesRef.current.length === 0) {
       setMsg({ text: "Scan at least one item before approving.", type: "error" });
       return;
     }
     const label = batchType === "central" ? "Opening Stock" : batchType === "bazar" ? "Daily Bazar" : "Daily Sale";
-    if (!window.confirm(`Confirm APPROVE ${label} Batch #${activeBatch.id}? Approved batches cannot be edited or deleted.`)) {
+    if (!window.confirm(`Confirm APPROVE ${label} Batch #${batchObj.id}? Approved batches cannot be edited or deleted.`)) {
       refocusScan();
       return;
     }
     try {
-      const approved = await api(`/batches/${activeBatch.id}/approve`, token, {
+      const approved = await api(`/batches/${batchObj.id}/approve`, token, {
         allow_negative_stock: allowNegative,
       });
+      activeBatchRef.current = approved;
       setActiveBatch(approved);
+      linesRef.current = approved.lines || [];
       setLines(approved.lines || []);
-      setMsg({ text: `${label} Batch #${approved.id} APPROVED and deducted from inventory!`, type: "info" });
+      setMsg({ text: `${label} Batch #${approved.id} APPROVED and synced to inventory!`, type: "info" });
       loadData();
       onChanged?.();
     } catch (e) {
@@ -597,10 +625,12 @@ function BatchScannerView({ batchType, token, api, userRole, onChanged }) {
         if (window.confirm(`${e.message}\n\nSome ingredients have 0 or low stock. Approve Daily Sale anyway and deduct into negative stock?`)) {
           try {
             setAllowNegative(true);
-            const approved = await api(`/batches/${activeBatch.id}/approve`, token, {
+            const approved = await api(`/batches/${batchObj.id}/approve`, token, {
               allow_negative_stock: true,
             });
+            activeBatchRef.current = approved;
             setActiveBatch(approved);
+            linesRef.current = approved.lines || [];
             setLines(approved.lines || []);
             setMsg({ text: `${label} Batch #${approved.id} APPROVED (with negative stock override) and deducted from inventory!`, type: "info" });
             loadData();
@@ -622,7 +652,8 @@ function BatchScannerView({ batchType, token, api, userRole, onChanged }) {
   const isApproved = activeBatch?.status === "approved";
   const isLocked = isApproved && !editApprovedMode;
   const warnings = activeBatch?.stock_warnings || [];
-  const approvedOpeningBatch = batchType === "central" ? batches.find((b) => b.status === "approved") : null;
+  const approvedCentralBatches = batchType === "central" ? batches.filter((b) => b.status === "approved") : [];
+  const approvedOpeningBatch = approvedCentralBatches[0] || null;
   const totalBatchSpend = lines.reduce((acc, l) => acc + (l.total_cost || 0), 0);
 
   useEffect(() => {
@@ -703,6 +734,13 @@ function BatchScannerView({ batchType, token, api, userRole, onChanged }) {
               </button>
             </div>
           </div>
+
+          {batchType === "central" && approvedCentralBatches.length > 1 && (
+            <div style={{ marginBottom: "0.75rem", padding: "0.7rem 0.9rem", borderRadius: "8px", background: "#fef3c7", border: "1px solid #f59e0b", color: "#92400e", fontSize: "0.84rem", fontWeight: 600 }}>
+              <b>Multiple Approved Opening Stock Batches Detected ({approvedCentralBatches.length}):</b>{" "}
+              {approvedCentralBatches.map((b) => `#${b.id}`).join(", ")}. Inventory combines all approved batches — select and delete any duplicate older batch from Batches History (Owner Password) so Opening Stock and Inventory match 1-to-1.
+            </div>
+          )}
 
           {batchType === "central" && approvedOpeningBatch && (
             <div style={{ marginBottom: "0.75rem", padding: "0.65rem 0.9rem", borderRadius: "8px", background: "var(--emerald-light)", border: "1px solid var(--emerald-border)", color: "#065f46", fontSize: "0.84rem", fontWeight: 600 }}>
@@ -913,8 +951,14 @@ function BatchScannerView({ batchType, token, api, userRole, onChanged }) {
                             style={{ minHeight: "40px", padding: "0.35rem 0.5rem", fontWeight: 700, fontSize: "0.85rem" }}
                             onChange={(e) => {
                               const newU = e.target.value;
+                              const pendingVal = qtyDraftsRef.current[rKey];
+                              qtyUnitsRef.current = { ...qtyUnitsRef.current, [rKey]: newU };
                               setQtyUnits((prev) => ({ ...prev, [rKey]: newU }));
-                              setQtyDrafts((prev) => { const c = { ...prev }; delete c[rKey]; return c; });
+                              if (pendingVal !== undefined && pendingVal !== "") {
+                                commitManualQty(idx, pendingVal, newU);
+                              } else {
+                                setQtyDrafts((prev) => { const c = { ...prev }; delete c[rKey]; return c; });
+                              }
                             }}
                           >
                             {unitChoices.map((u) => <option key={u} value={u}>{u}</option>)}

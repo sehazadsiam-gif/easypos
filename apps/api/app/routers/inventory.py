@@ -157,11 +157,29 @@ def reverse_ledger_entry(ledger_id: int, b: LedgerReversalIn, u=Depends(auth), d
         type="reversal",
         batch_id=orig.batch_id,
         ref_ledger_id=orig.id,
-        date=today_str(),
+        date=orig.date or today_str(),
         reason=b.reason.strip(),
         created_by=u["uid"],
     )
     db.add(rev)
+
+    # Keep source batch line in sync when reversing an Opening Stock or Daily Bazar entry
+    if orig.batch_id and orig.type in ("central", "bazar"):
+        bl = (
+            db.query(InventoryBatchLine)
+            .filter_by(
+                tenant_id=u["tid"],
+                batch_id=orig.batch_id,
+                bazar_item_id=orig.bazar_item_id,
+            )
+            .first()
+        )
+        if bl:
+            remaining = round(float(bl.quantity or 0) - float(orig.quantity or 0), 3)
+            if remaining <= 0:
+                db.delete(bl)
+            else:
+                bl.quantity = int(remaining) if remaining.is_integer() else remaining
 
     ing = db.get(Ingredient, orig.bazar_item_id)
     if ing:

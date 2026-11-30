@@ -253,7 +253,7 @@ def update_batch_lines(batch_id: int, b: BatchLinesUpdateIn, u=Depends(auth), db
                 type="reversal",
                 batch_id=batch.id,
                 ref_ledger_id=orig.id,
-                date=today_str(),
+                date=orig.date or batch.batch_date or today_str(),
                 reason=f"Owner Edit Reversal for {batch.batch_type.title()} Batch #{batch.id}",
                 created_by=verified_owner.id,
             )

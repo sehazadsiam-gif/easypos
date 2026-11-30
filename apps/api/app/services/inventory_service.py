@@ -105,6 +105,19 @@ def get_inventory_summary(
     ings = db.query(Ingredient).filter_by(tenant_id=tenant_id).order_by(Ingredient.name.asc()).all()
     current_map = get_current_stock_map(db, tenant_id)
 
+    # Always resolve reversed ledger IDs across the entire tenant so date-filtered views
+    # never double-count an entry whose reversal was posted on a later date.
+    all_reversals = (
+        db.query(StockLedger.ref_ledger_id)
+        .filter(
+            StockLedger.tenant_id == tenant_id,
+            StockLedger.type == "reversal",
+            StockLedger.ref_ledger_id.isnot(None),
+        )
+        .all()
+    )
+    reversed_ids = {r[0] for r in all_reversals if r[0] is not None}
+
     ledger_q = db.query(StockLedger).filter(StockLedger.tenant_id == tenant_id)
     if start_date:
         ledger_q = ledger_q.filter(StockLedger.date >= start_date)
@@ -112,7 +125,6 @@ def get_inventory_summary(
         ledger_q = ledger_q.filter(StockLedger.date <= end_date)
 
     all_entries = ledger_q.all()
-    reversed_ids = {e.ref_ledger_id for e in all_entries if e.type == "reversal" and e.ref_ledger_id}
 
     by_type: Dict[int, Dict[str, float]] = {}
     for e in all_entries:
