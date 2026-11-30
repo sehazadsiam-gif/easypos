@@ -15,7 +15,7 @@ export function BarcodeSvg({ value, width = 1.8, height = 48, showText = true })
           displayValue: showText,
           fontSize: 12,
           fontOptions: "bold",
-          margin: 4,
+          margin: 10,
           background: "#ffffff",
           lineColor: "#000000",
         });
@@ -84,21 +84,37 @@ export function PrintableBarcodeSheet({ items = [], menuItems = [], onBack }) {
   const bazarWithBarcodes = items.filter((i) => i.barcode);
   const menuWithBarcodes = menuItems.filter((m) => m.barcode);
 
-  // Group Bazar items by classified department
-  const groupedIngredients = {};
-  bazarWithBarcodes.forEach(item => {
+  // Group Bazar items by classified department (Categories A-Z, items A-Z inside each)
+  const rawGroupedIngredients = {};
+  bazarWithBarcodes.forEach((item) => {
     const cat = classifyIngredient(item.name);
-    if (!groupedIngredients[cat]) groupedIngredients[cat] = [];
-    groupedIngredients[cat].push(item);
+    if (!rawGroupedIngredients[cat]) rawGroupedIngredients[cat] = [];
+    rawGroupedIngredients[cat].push(item);
   });
+  const groupedIngredients = {};
+  Object.keys(rawGroupedIngredients)
+    .sort((a, b) => a.localeCompare(b))
+    .forEach((cat) => {
+      groupedIngredients[cat] = [...rawGroupedIngredients[cat]].sort((a, b) =>
+        (a.name || "").localeCompare(b.name || "")
+      );
+    });
 
-  // Group Menu items by category
-  const groupedDishes = {};
-  menuWithBarcodes.forEach(m => {
+  // Group Menu items by category (Categories A-Z, dishes A-Z inside each)
+  const rawGroupedDishes = {};
+  menuWithBarcodes.forEach((m) => {
     const cat = m.category || "General";
-    if (!groupedDishes[cat]) groupedDishes[cat] = [];
-    groupedDishes[cat].push(m);
+    if (!rawGroupedDishes[cat]) rawGroupedDishes[cat] = [];
+    rawGroupedDishes[cat].push(m);
   });
+  const groupedDishes = {};
+  Object.keys(rawGroupedDishes)
+    .sort((a, b) => a.localeCompare(b))
+    .forEach((cat) => {
+      groupedDishes[cat] = [...rawGroupedDishes[cat]].sort((a, b) =>
+        (a.name || "").localeCompare(b.name || "")
+      );
+    });
 
   // Calculate filtered counts
   const showDishes = sectionFilter === "all" || sectionFilter === "dishes";

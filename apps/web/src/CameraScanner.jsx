@@ -12,26 +12,44 @@ function playBeep() {
     const osc = sharedAudioCtx.createOscillator();
     const gain = sharedAudioCtx.createGain();
     osc.type = "sine";
-    osc.frequency.setValueAtTime(1320, sharedAudioCtx.currentTime);
+    osc.frequency.setValueAtTime(1400, sharedAudioCtx.currentTime);
     gain.gain.setValueAtTime(0.14, sharedAudioCtx.currentTime);
-    gain.gain.exponentialRampToValueAtTime(0.001, sharedAudioCtx.currentTime + 0.09);
+    gain.gain.exponentialRampToValueAtTime(0.001, sharedAudioCtx.currentTime + 0.08);
     osc.connect(gain);
     gain.connect(sharedAudioCtx.destination);
     osc.start();
-    osc.stop(sharedAudioCtx.currentTime + 0.09);
+    osc.stop(sharedAudioCtx.currentTime + 0.08);
   } catch {
     // Ignore audio errors
   }
 }
 
+const NATIVE_FORMATS = ["code_128", "code_39", "ean_13", "ean_8", "upc_a", "upc_e", "qr_code"];
+
+async function createNativeDetector() {
+  if (typeof window === "undefined" || !("BarcodeDetector" in window)) return null;
+  try {
+    const supported = await window.BarcodeDetector.getSupportedFormats();
+    const usable = NATIVE_FORMATS.filter((f) => supported.includes(f));
+    if (!usable.includes("code_128") && usable.length === 0) return null;
+    return new window.BarcodeDetector({ formats: usable.length ? usable : supported });
+  } catch {
+    return null;
+  }
+}
+
 export function CameraScannerModal({
   title = "Camera Barcode Scanner",
-  subtitle = "Hold barcode steady inside frame — instant auto-detect",
+  subtitle = "Instant adaptive auto-detect — tap video to refocus",
   continuous = true,
   onScan,
   onClose,
 }) {
   const regionIdRef = useRef(`cam-scanner-${Math.random().toString(36).slice(2, 9)}`);
+  const videoRef = useRef(null);
+  const streamRef = useRef(null);
+  const trackRef = useRef(null);
+  const rafRef = useRef(null);
   const scannerRef = useRef(null);
   const lastScanRef = useRef({ code: "", time: 0 });
   const onScanRef = useRef(onScan);
@@ -40,11 +58,18 @@ export function CameraScannerModal({
   const [cameras, setCameras] = useState([]);
   const [camIdx, setCamIdx] = useState(0);
   const [status, setStatus] = useState("starting"); // starting | active | error
+  const [engineMode, setEngineMode] = useState(""); // "native" | "fallback"
   const [errMsg, setErrMsg] = useState("");
   const [lastCode, setLastCode] = useState("");
   const [scanCount, setScanCount] = useState(0);
   const [flash, setFlash] = useState(false);
   const [keepOpen, setKeepOpen] = useState(continuous);
+  const [torchSupported, setTorchSupported] = useState(false);
+  const [torchOn, setTorchOn] = useState(false);
+  const [zoomRange, setZoomRange] = useState(null); // { min, max }
+  const [zoomVal, setZoomVal] = useState(1);
+  const [focusPulse, setFocusPulse] = useState(false);
+
   const keepOpenRef = useRef(keepOpen);
   keepOpenRef.current = keepOpen;
 
@@ -56,34 +81,201 @@ export function CameraScannerModal({
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose]);
 
-  const stopScanner = async () => {
+  const stopAll = async () => {
+    if (rafRef.current) {
+      cancelAnimationFrame(rafRef.current);
+      rafRef.current = null;
+    }
+    if (streamRef.current) {
+      try {
+        streamRef.current.getTracks().forEach((t) => t.stop());
+      } catch {}
+      streamRef.current = null;
+    }
+    trackRef.current = null;
+
     const inst = scannerRef.current;
     scannerRef.current = null;
-    if (!inst) return;
+    if (inst) {
+      try {
+        if (inst.isScanning) await inst.stop();
+      } catch {}
+      try {
+        inst.clear();
+      } catch {}
+    }
+  };
+
+  const configureTrackCapabilities = async (track) => {
+    trackRef.current = track || null;
+    setTorchSupported(false);
+    setTorchOn(false);
+    setZoomRange(null);
+    setZoomVal(1);
+    if (!track?.getCapabilities) return;
     try {
-      if (inst.isScanning) {
-        await inst.stop();
+      const caps = track.getCapabilities();
+      const adv = [];
+      if (caps.focusMode?.includes("continuous")) adv.push({ focusMode: "continuous" });
+      if (caps.exposureMode?.includes("continuous")) adv.push({ exposureMode: "continuous" });
+      if (caps.whiteBalanceMode?.includes("continuous")) adv.push({ whiteBalanceMode: "continuous" });
+      if (caps.torch) setTorchSupported(true);
+      if (caps.zoom && caps.zoom.max > caps.zoom.min) {
+        const min = Number(caps.zoom.min);
+        const max = Number(caps.zoom.max);
+        setZoomRange({ min, max });
+        const smartZoom = Math.min(max, Math.max(min, 1.35));
+        if (smartZoom > min) {
+          adv.push({ zoom: smartZoom });
+          setZoomVal(Number(smartZoom.toFixed(2)));
+        }
+      }
+      if (adv.length > 0) {
+        await track.applyConstraints({ advanced: adv });
       }
     } catch {
-      // Ignore stop errors
-    }
-    try {
-      inst.clear();
-    } catch {
-      // Ignore clear errors
+      // Ignore unsupported hardware constraints
     }
   };
 
   useEffect(() => {
     let cancelled = false;
 
+    const handleDecoded = (decodedText) => {
+      const clean = String(decodedText || "").trim();
+      if (!clean) return;
+      const now = Date.now();
+      // 650ms cooldown only for identical code; 0ms between different codes
+      if (lastScanRef.current.code === clean && now - lastScanRef.current.time < 650) {
+        return;
+      }
+      lastScanRef.current = { code: clean, time: now };
+      playBeep();
+      if (navigator.vibrate) {
+        try { navigator.vibrate(40); } catch {}
+      }
+      setFlash(true);
+      setTimeout(() => setFlash(false), 220);
+      setLastCode(clean);
+      setScanCount((c) => c + 1);
+      onScanRef.current?.(clean);
+
+      if (!keepOpenRef.current) {
+        stopAll().then(() => onClose());
+      }
+    };
+
+    const enumerateCamerasInBackground = () => {
+      if (cameras.length > 0) return;
+      if (navigator.mediaDevices?.enumerateDevices) {
+        navigator.mediaDevices
+          .enumerateDevices()
+          .then((devs) => {
+            if (cancelled) return;
+            const vids = devs
+              .filter((d) => d.kind === "videoinput")
+              .map((d, i) => ({ id: d.deviceId, label: d.label || `Camera ${i + 1}` }));
+            if (vids.length > 1) setCameras(vids);
+          })
+          .catch(() => {});
+      }
+    };
+
     const start = async () => {
       setStatus("starting");
       setErrMsg("");
-
-      await stopScanner();
+      await stopAll();
       if (cancelled) return;
 
+      const selectedDeviceId = cameras.length > 0 && camIdx > 0 && cameras[camIdx] ? cameras[camIdx].id : null;
+
+      // FAST PATH: Direct hardware BarcodeDetector on live <video> (zero canvas copy, ~5-15ms/frame)
+      const nativeDetector = await createNativeDetector();
+      if (nativeDetector && navigator.mediaDevices?.getUserMedia) {
+        try {
+          setEngineMode("native");
+          const videoConstraints = selectedDeviceId
+            ? {
+                deviceId: { exact: selectedDeviceId },
+                width: { ideal: 1920, min: 640 },
+                height: { ideal: 1080, min: 480 },
+                frameRate: { ideal: 30 },
+              }
+            : {
+                facingMode: { ideal: "environment" },
+                width: { ideal: 1920, min: 640 },
+                height: { ideal: 1080, min: 480 },
+                frameRate: { ideal: 30 },
+              };
+
+          let stream;
+          try {
+            stream = await navigator.mediaDevices.getUserMedia({ video: videoConstraints, audio: false });
+          } catch {
+            stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+          }
+
+          if (cancelled) {
+            stream.getTracks().forEach((t) => t.stop());
+            return;
+          }
+
+          streamRef.current = stream;
+          const videoEl = videoRef.current;
+          if (!videoEl) return;
+          videoEl.srcObject = stream;
+          await videoEl.play();
+
+          const track = stream.getVideoTracks()[0];
+          await configureTrackCapabilities(track);
+          if (cancelled) return;
+
+          setStatus("active");
+          enumerateCamerasInBackground();
+
+          let busy = false;
+          const loop = async () => {
+            if (cancelled) return;
+            if (!busy && videoEl.readyState >= 2) {
+              busy = true;
+              try {
+                const results = await nativeDetector.detect(videoEl);
+                if (!cancelled && results && results.length > 0) {
+                  for (const r of results) {
+                    if (r.rawValue) {
+                      handleDecoded(r.rawValue);
+                      break;
+                    }
+                  }
+                }
+              } catch {
+                // Ignore transient frame decode errors
+              } finally {
+                busy = false;
+              }
+            }
+            if (!cancelled) {
+              rafRef.current = requestAnimationFrame(loop);
+            }
+          };
+          rafRef.current = requestAnimationFrame(loop);
+          return;
+        } catch (e) {
+          // If permission denied, show error immediately; otherwise fall through to Html5Qrcode
+          const raw = e?.message || String(e || "");
+          if (raw.toLowerCase().includes("permission") || raw.toLowerCase().includes("notallowed")) {
+            if (!cancelled) {
+              setStatus("error");
+              setErrMsg("Camera permission denied. Please allow camera access in your browser settings and try again.");
+            }
+            return;
+          }
+          await stopAll();
+        }
+      }
+
+      // FALLBACK PATH: Html5Qrcode (Safari / Firefox / older browsers) at 30 FPS HD full-frame
+      setEngineMode("fallback");
       const el = document.getElementById(regionIdRef.current);
       if (!el) return;
 
@@ -97,109 +289,54 @@ export function CameraScannerModal({
         Html5QrcodeSupportedFormats.QR_CODE,
       ];
 
-      // Enable hardware-accelerated BarcodeDetector when supported by browser/OS
       const html5QrCode = new Html5Qrcode(regionIdRef.current, {
         formatsToSupport,
-        experimentalFeatures: {
-          useBarCodeDetectorIfSupported: true,
-        },
+        experimentalFeatures: { useBarCodeDetectorIfSupported: true },
         verbose: false,
       });
       scannerRef.current = html5QrCode;
 
-      // High-FPS full-frame HD scanning (no narrow qrbox that crops wide CODE-128 labels)
-      const config = {
-        fps: 25,
-        disableFlip: false,
-        videoConstraints: {
-          facingMode: "environment",
-          width: { ideal: 1280 },
-          height: { ideal: 720 },
-        },
-      };
-
-      const handleDecoded = (decodedText) => {
-        const clean = String(decodedText || "").trim();
-        if (!clean) return;
-        const now = Date.now();
-        // 900ms cooldown only for identical code; different codes scan with 0ms delay!
-        if (lastScanRef.current.code === clean && now - lastScanRef.current.time < 900) {
-          return;
-        }
-        lastScanRef.current = { code: clean, time: now };
-        playBeep();
-        if (navigator.vibrate) {
-          try { navigator.vibrate(45); } catch {}
-        }
-        setFlash(true);
-        setTimeout(() => setFlash(false), 260);
-        setLastCode(clean);
-        setScanCount((c) => c + 1);
-        onScanRef.current?.(clean);
-
-        if (!keepOpenRef.current) {
-          stopScanner().then(() => onClose());
-        }
-      };
+      const cameraSource = selectedDeviceId || { facingMode: "environment" };
+      const startConfig = selectedDeviceId
+        ? { fps: 30, disableFlip: false }
+        : {
+            fps: 30,
+            disableFlip: false,
+            videoConstraints: {
+              facingMode: "environment",
+              width: { ideal: 1280 },
+              height: { ideal: 720 },
+            },
+          };
 
       try {
-        // Start immediately on rear camera (or chosen deviceId) without blocking on getCameras()
-        const cameraSource =
-          cameras.length > 0 && camIdx > 0 && cameras[camIdx]
-            ? cameras[camIdx].id
-            : { facingMode: "environment" };
-
-        const startConfig =
-          typeof cameraSource === "string"
-            ? { fps: 25, disableFlip: false }
-            : config;
-
         try {
           await html5QrCode.start(cameraSource, startConfig, handleDecoded, () => {});
         } catch {
-          // Fallback to default/front camera (e.g. desktop/laptop webcam)
-          await html5QrCode.start(
-            { facingMode: "user" },
-            { fps: 25, disableFlip: false },
-            handleDecoded,
-            () => {}
-          );
+          await html5QrCode.start({ facingMode: "user" }, { fps: 30, disableFlip: false }, handleDecoded, () => {});
         }
 
         if (cancelled) {
-          await stopScanner();
+          await stopAll();
           return;
         }
 
-        // Request continuous autofocus on mobile lenses if supported
-        try {
-          const videoEl = el.querySelector("video");
-          const track = videoEl?.srcObject?.getVideoTracks?.()?.[0];
-          const caps = track?.getCapabilities?.();
-          if (caps?.focusMode?.includes("continuous")) {
-            await track.applyConstraints({ advanced: [{ focusMode: "continuous" }] });
-          }
-        } catch {
-          // Ignore unsupported autofocus constraint
-        }
-
+        const videoEl = el.querySelector("video");
+        const track = videoEl?.srcObject?.getVideoTracks?.()?.[0];
+        await configureTrackCapabilities(track);
         setStatus("active");
-
-        // Enumerate cameras in background for the Switch Camera button
-        if (cameras.length === 0) {
-          Html5Qrcode.getCameras()
-            .then((cams) => {
-              if (!cancelled && cams.length > 1) setCameras(cams);
-            })
-            .catch(() => {});
-        }
+        enumerateCamerasInBackground();
       } catch (e) {
         if (!cancelled) {
           setStatus("error");
           const raw = e?.message || String(e || "Unable to access camera");
           if (raw.toLowerCase().includes("permission") || raw.toLowerCase().includes("notallowed")) {
             setErrMsg("Camera permission denied. Please allow camera access in your browser settings and try again.");
-          } else if (window.location.protocol !== "https:" && window.location.hostname !== "localhost" && window.location.hostname !== "127.0.0.1") {
+          } else if (
+            window.location.protocol !== "https:" &&
+            window.location.hostname !== "localhost" &&
+            window.location.hostname !== "127.0.0.1"
+          ) {
             setErrMsg("Camera scanning requires HTTPS. Open the app over https:// to use the camera.");
           } else {
             setErrMsg(raw);
@@ -212,13 +349,51 @@ export function CameraScannerModal({
 
     return () => {
       cancelled = true;
-      stopScanner();
+      stopAll();
     };
   }, [camIdx]);
 
   const switchCamera = () => {
     if (cameras.length < 2) return;
     setCamIdx((prev) => (prev + 1) % cameras.length);
+  };
+
+  const toggleTorch = async () => {
+    const track = trackRef.current;
+    if (!track || !torchSupported) return;
+    const next = !torchOn;
+    try {
+      await track.applyConstraints({ advanced: [{ torch: next }] });
+      setTorchOn(next);
+    } catch {}
+  };
+
+  const applyZoom = async (targetZoom) => {
+    const track = trackRef.current;
+    if (!track || !zoomRange) return;
+    const clamped = Math.min(zoomRange.max, Math.max(zoomRange.min, targetZoom));
+    try {
+      await track.applyConstraints({ advanced: [{ zoom: clamped }] });
+      setZoomVal(Number(clamped.toFixed(2)));
+    } catch {}
+  };
+
+  const triggerTapRefocus = async () => {
+    const track = trackRef.current;
+    setFocusPulse(true);
+    setTimeout(() => setFocusPulse(false), 450);
+    if (!track?.getCapabilities) return;
+    try {
+      const caps = track.getCapabilities();
+      if (caps.focusMode?.includes("single-shot")) {
+        await track.applyConstraints({ advanced: [{ focusMode: "single-shot" }] });
+        if (caps.focusMode?.includes("continuous")) {
+          setTimeout(() => {
+            track.applyConstraints({ advanced: [{ focusMode: "continuous" }] }).catch(() => {});
+          }, 500);
+        }
+      }
+    } catch {}
   };
 
   return (
@@ -246,9 +421,27 @@ export function CameraScannerModal({
               <IconCamera size={20} />
             </div>
             <div>
-              <h3 style={{ margin: 0, fontSize: "1.08rem", fontWeight: 800, color: "var(--ink)" }}>
-                {title}
-              </h3>
+              <div style={{ display: "flex", alignItems: "center", gap: "0.45rem", flexWrap: "wrap" }}>
+                <h3 style={{ margin: 0, fontSize: "1.08rem", fontWeight: 800, color: "var(--ink)" }}>
+                  {title}
+                </h3>
+                {status === "active" && engineMode && (
+                  <span
+                    style={{
+                      fontSize: "0.68rem",
+                      fontWeight: 800,
+                      padding: "2px 7px",
+                      borderRadius: "999px",
+                      background: engineMode === "native" ? "#dcfce7" : "#e0f2fe",
+                      color: engineMode === "native" ? "#166534" : "#0369a1",
+                      textTransform: "uppercase",
+                      letterSpacing: "0.03em",
+                    }}
+                  >
+                    {engineMode === "native" ? "Fast Hardware" : "Adaptive 30fps"}
+                  </span>
+                )}
+              </div>
               <p style={{ margin: "2px 0 0", fontSize: "0.8rem", color: "var(--ink-muted)" }}>
                 {subtitle}
               </p>
@@ -264,6 +457,7 @@ export function CameraScannerModal({
         </div>
 
         <div
+          onClick={status === "active" ? triggerTapRefocus : undefined}
           style={{
             position: "relative",
             width: "100%",
@@ -272,10 +466,31 @@ export function CameraScannerModal({
             borderRadius: "14px",
             overflow: "hidden",
             border: flash ? "3px solid #10b981" : "2px solid #1e293b",
-            transition: "border-color 0.15s ease",
+            transition: "border-color 0.12s ease",
+            cursor: status === "active" ? "crosshair" : "default",
           }}
         >
-          <div id={regionIdRef.current} style={{ width: "100%" }} />
+          {/* Native fast-path video element */}
+          <video
+            ref={videoRef}
+            playsInline
+            muted
+            style={{
+              display: engineMode === "native" ? "block" : "none",
+              width: "100%",
+              maxHeight: "360px",
+              objectFit: "cover",
+            }}
+          />
+
+          {/* Fallback Html5Qrcode container */}
+          <div
+            id={regionIdRef.current}
+            style={{
+              display: engineMode === "native" ? "none" : "block",
+              width: "100%",
+            }}
+          />
 
           {status === "active" && (
             <div
@@ -290,19 +505,24 @@ export function CameraScannerModal({
             >
               <div
                 style={{
-                  width: "88%",
-                  height: "46%",
-                  border: flash ? "2px solid #34d399" : "1.5px solid rgba(255,255,255,0.45)",
+                  width: "90%",
+                  height: "48%",
+                  border: flash
+                    ? "2.5px solid #34d399"
+                    : focusPulse
+                    ? "2px solid #38bdf8"
+                    : "1.5px solid rgba(255,255,255,0.45)",
                   borderRadius: "10px",
                   position: "relative",
-                  boxShadow: "0 0 0 9999px rgba(9, 13, 22, 0.22)",
+                  boxShadow: "0 0 0 9999px rgba(9, 13, 22, 0.2)",
+                  transition: "border-color 0.15s ease",
                 }}
               >
                 <div
                   style={{
                     position: "absolute",
-                    left: "6%",
-                    right: "6%",
+                    left: "5%",
+                    right: "5%",
                     top: "50%",
                     height: "2px",
                     background: flash ? "#34d399" : "rgba(244, 63, 94, 0.85)",
@@ -329,7 +549,7 @@ export function CameraScannerModal({
               }}
             >
               <IconCamera size={28} color="#818cf8" />
-              <span>Starting HD camera...</span>
+              <span>Starting fast camera...</span>
             </div>
           )}
 
@@ -354,6 +574,40 @@ export function CameraScannerModal({
             </div>
           )}
         </div>
+
+        {/* Adaptive lens controls (Zoom + Flash) when supported by hardware */}
+        {status === "active" && (zoomRange || torchSupported) && (
+          <div style={{ marginTop: "0.65rem", display: "flex", gap: "0.45rem", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between" }}>
+            {zoomRange && (
+              <div style={{ display: "flex", gap: "0.35rem", alignItems: "center" }}>
+                <span style={{ fontSize: "0.76rem", fontWeight: 700, color: "var(--ink-muted)" }}>Zoom:</span>
+                {[1, 1.5, 2]
+                  .filter((z) => z >= zoomRange.min && z <= zoomRange.max + 0.05)
+                  .map((z) => (
+                    <button
+                      key={z}
+                      type="button"
+                      className={Math.abs(zoomVal - z) < 0.2 ? "primary" : "secondary"}
+                      style={{ minHeight: "30px", padding: "0.15rem 0.55rem", fontSize: "0.76rem" }}
+                      onClick={() => applyZoom(z)}
+                    >
+                      {z}x
+                    </button>
+                  ))}
+              </div>
+            )}
+            {torchSupported && (
+              <button
+                type="button"
+                className={torchOn ? "primary" : "secondary"}
+                style={{ minHeight: "30px", padding: "0.15rem 0.7rem", fontSize: "0.78rem" }}
+                onClick={toggleTorch}
+              >
+                {torchOn ? "Flash: ON" : "Flash: OFF"}
+              </button>
+            )}
+          </div>
+        )}
 
         {lastCode && (
           <div
@@ -399,9 +653,9 @@ export function CameraScannerModal({
               type="checkbox"
               checked={keepOpen}
               onChange={(e) => setKeepOpen(e.target.checked)}
-              style={{ minHeight: "auto", width: "16px", height: "16px" }}
+              style={{ width: "16px", height: "16px" }}
             />
-            <span>Continuous scan</span>
+            Continuous scan
           </label>
 
           <div style={{ display: "flex", gap: "0.5rem" }}>
@@ -409,7 +663,7 @@ export function CameraScannerModal({
               <button
                 className="secondary"
                 onClick={switchCamera}
-                style={{ minHeight: "38px", padding: "0.35rem 0.85rem", fontSize: "0.84rem" }}
+                style={{ minHeight: "38px", padding: "0 0.85rem", display: "inline-flex", alignItems: "center", gap: "0.35rem", fontSize: "0.84rem" }}
               >
                 <IconSync size={14} />
                 <span>Switch Camera</span>
@@ -418,7 +672,7 @@ export function CameraScannerModal({
             <button
               className="primary"
               onClick={onClose}
-              style={{ minHeight: "38px", padding: "0.35rem 1.15rem", fontSize: "0.86rem" }}
+              style={{ minHeight: "38px", padding: "0 1.15rem", fontSize: "0.85rem" }}
             >
               Done
             </button>

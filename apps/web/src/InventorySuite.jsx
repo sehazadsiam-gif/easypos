@@ -155,6 +155,9 @@ function BatchScannerView({ batchType, token, api, userRole, onChanged }) {
   const [showClearAuth, setShowClearAuth] = useState(false);
   const [showDeleteBatchAuth, setShowDeleteBatchAuth] = useState(false);
   const [showCameraScanner, setShowCameraScanner] = useState(false);
+  const [showManualPicker, setShowManualPicker] = useState(true);
+  const [manualSearch, setManualSearch] = useState("");
+  const [manualCat, setManualCat] = useState("All");
   const [qtyDrafts, setQtyDrafts] = useState({}); // { [rowKey]: string }
   const [qtyUnits, setQtyUnits] = useState({});   // { [rowKey]: "g" | "kg" | "ml" | "L" | "pcs" }
   const scanRef = useRef(null);
@@ -193,6 +196,8 @@ function BatchScannerView({ batchType, token, api, userRole, onChanged }) {
     setActiveBatch(null);
     setLines([]);
     setAllowNegative(false);
+    setManualSearch("");
+    setManualCat("All");
     setMsg({ text: "", type: "info" });
     loadData();
     refocusScan();
@@ -649,6 +654,95 @@ function BatchScannerView({ batchType, token, api, userRole, onChanged }) {
     refocusScan();
   };
 
+  const handleManualAdd = (item) => {
+    if (activeBatchRef.current && activeBatchRef.current.status === "approved" && !editApprovedMode) {
+      setMsg({ text: "Approved batch is locked. Click 'Edit Approved Batch' (Owner Password required) or start a new draft.", type: "error" });
+      return;
+    }
+    if (isSale) {
+      const next = [...linesRef.current];
+      const idx = next.findIndex((l) => l.menu_item_id === item.id);
+      if (idx >= 0) {
+        next[idx] = { ...next[idx], quantity: next[idx].quantity + 1 };
+      } else {
+        next.push({ menu_item_id: item.id, name: item.name, barcode: item.barcode || "", quantity: 1 });
+      }
+      if (editApprovedMode) {
+        linesRef.current = next;
+        setLines(next);
+        setMsg({ text: `Added: ${item.name} (+1 serving — unsaved)`, type: "info" });
+      } else {
+        setMsg({ text: `Added: ${item.name} (+1 serving)`, type: "info" });
+        enqueueOptimisticSync(next);
+      }
+    } else {
+      const packSize = item.pack_size || 1;
+      const next = [...linesRef.current];
+      const idx = next.findIndex((l) => l.bazar_item_id === item.id);
+      if (idx >= 0) {
+        next[idx] = {
+          ...next[idx],
+          quantity: cleanNum(Number(next[idx].quantity || 0) + packSize),
+          pack_count: (next[idx].pack_count || 1) + 1,
+        };
+      } else {
+        next.push({
+          bazar_item_id: item.id,
+          name: item.name,
+          barcode: item.barcode || "",
+          base_unit: item.base_unit || item.unit || "g",
+          pack_size: packSize,
+          quantity: packSize,
+          pack_count: 1,
+          total_cost: 0,
+        });
+      }
+      if (editApprovedMode) {
+        linesRef.current = next;
+        setLines(next);
+        setMsg({ text: `Added: ${item.name} (+${formatQty(packSize, item.base_unit || item.unit)} — unsaved)`, type: "info" });
+      } else {
+        setMsg({ text: `Added: ${item.name} (+${formatQty(packSize, item.base_unit || item.unit)})`, type: "info" });
+        enqueueOptimisticSync(next);
+      }
+    }
+  };
+
+  // Build Category A-Z sorted catalog for Manual Selection (works for Opening Stock, Daily Bazar, and Daily Sale)
+  const rawManualCatalog = isSale
+    ? menuItems.filter((m) => m.recipe_status === "approved")
+    : bazarItems;
+
+  const manualCategoryMap = {};
+  rawManualCatalog.forEach((item) => {
+    const cat = isSale ? item.category || "General" : classifyIngredient(item.name);
+    if (!manualCategoryMap[cat]) manualCategoryMap[cat] = [];
+    manualCategoryMap[cat].push(item);
+  });
+
+  const sortedManualCategories = Object.keys(manualCategoryMap).sort((a, b) => a.localeCompare(b));
+  const searchLower = manualSearch.trim().toLowerCase();
+  const filteredManualGroups = sortedManualCategories
+    .filter((cat) => manualCat === "All" || cat === manualCat)
+    .map((cat) => {
+      const list = [...manualCategoryMap[cat]]
+        .filter(
+          (item) =>
+            !searchLower ||
+            (item.name || "").toLowerCase().includes(searchLower) ||
+            (item.barcode || "").toLowerCase().includes(searchLower)
+        )
+        .sort((a, b) => (a.name || "").localeCompare(b.name || ""));
+      return [cat, list];
+    })
+    .filter(([, list]) => list.length > 0);
+
+  const lineQtyByItemId = {};
+  lines.forEach((l) => {
+    const id = isSale ? l.menu_item_id : l.bazar_item_id;
+    if (id != null) lineQtyByItemId[id] = l.quantity;
+  });
+
   const isApproved = activeBatch?.status === "approved";
   const isLocked = isApproved && !editApprovedMode;
   const warnings = activeBatch?.stock_warnings || [];
@@ -837,28 +931,158 @@ function BatchScannerView({ batchType, token, api, userRole, onChanged }) {
             ))}
           </div>
 
-          {isSale && (
-            <div style={{ marginTop: "0.8rem", paddingTop: "0.6rem", borderTop: "1px dashed var(--line)" }}>
-              <div style={{ fontSize: "0.8rem", color: "var(--gray)", marginBottom: "0.3rem" }}>
-                Quick Tap Menu Barcodes:
+          {/* Categorized A-Z Manual Picker (works alongside Barcode Scanner in Opening Stock, Daily Bazar & Daily Sale) */}
+          <div style={{ marginTop: "0.85rem", paddingTop: "0.75rem", borderTop: "1px dashed var(--line)" }}>
+            <div className="row" style={{ marginBottom: showManualPicker ? "0.6rem" : 0, flexWrap: "wrap", gap: "0.5rem" }}>
+              <div style={{ display: "flex", alignItems: "center", gap: "0.45rem" }}>
+                <IconPlus size={15} color="var(--brand-primary)" />
+                <span style={{ fontSize: "0.86rem", fontWeight: 800, color: "var(--ink)" }}>
+                  Manual Selection (By Category · A–Z)
+                </span>
+                <span style={{ fontSize: "0.75rem", color: "var(--ink-muted)" }}>
+                  ({rawManualCatalog.length} {isSale ? "dishes" : "items"})
+                </span>
               </div>
-              <div style={{ display: "flex", gap: "0.4rem", flexWrap: "wrap" }}>
-                {menuItems
-                  .filter((m) => m.recipe_status === "approved" && m.barcode)
-                  .map((m) => (
+              <button
+                type="button"
+                className="secondary"
+                style={{ minHeight: "32px", padding: "0.2rem 0.7rem", fontSize: "0.78rem" }}
+                onClick={() => setShowManualPicker((v) => !v)}
+              >
+                {showManualPicker ? "Hide Manual List" : "Show Manual List"}
+              </button>
+            </div>
+
+            {showManualPicker && (
+              <div>
+                <div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap", marginBottom: "0.55rem", alignItems: "center" }}>
+                  <div style={{ position: "relative", flex: "1 1 200px" }}>
+                    <input
+                      type="text"
+                      placeholder={isSale ? "Search dish name or barcode..." : "Search ingredient name or barcode..."}
+                      value={manualSearch}
+                      onChange={(e) => setManualSearch(e.target.value)}
+                      style={{ width: "100%", padding: "0.45rem 0.75rem", fontSize: "0.86rem" }}
+                    />
+                  </div>
+                  {manualSearch && (
                     <button
-                      key={m.id}
                       type="button"
-                      disabled={isLocked}
-                      style={{ minHeight: "32px", padding: "0.2rem 0.6rem", fontSize: "0.8rem", background: "#f8fafc" }}
-                      onClick={() => handleScan(m.barcode)}
+                      className="secondary"
+                      style={{ minHeight: "36px", padding: "0.2rem 0.65rem", fontSize: "0.78rem" }}
+                      onClick={() => setManualSearch("")}
                     >
-                      {m.name} <code style={{ fontSize: "0.75rem", color: "var(--blue-primary)" }}>({m.barcode})</code>
+                      Clear
+                    </button>
+                  )}
+                </div>
+
+                {/* Category Filter Pills (A-Z) */}
+                <div style={{ display: "flex", gap: "0.35rem", flexWrap: "wrap", marginBottom: "0.65rem" }}>
+                  <button
+                    type="button"
+                    className={manualCat === "All" ? "primary" : "secondary"}
+                    style={{ minHeight: "30px", padding: "0.18rem 0.65rem", fontSize: "0.76rem", borderRadius: "999px" }}
+                    onClick={() => setManualCat("All")}
+                  >
+                    All ({rawManualCatalog.length})
+                  </button>
+                  {sortedManualCategories.map((cat) => (
+                    <button
+                      key={cat}
+                      type="button"
+                      className={manualCat === cat ? "primary" : "secondary"}
+                      style={{ minHeight: "30px", padding: "0.18rem 0.65rem", fontSize: "0.76rem", borderRadius: "999px" }}
+                      onClick={() => setManualCat(cat)}
+                    >
+                      {cat} ({manualCategoryMap[cat].length})
                     </button>
                   ))}
+                </div>
+
+                {/* Categorized A-Z Items */}
+                <div style={{ maxHeight: "290px", overflowY: "auto", paddingRight: "2px", display: "grid", gap: "0.75rem" }}>
+                  {filteredManualGroups.length === 0 ? (
+                    <div style={{ fontSize: "0.84rem", color: "var(--ink-muted)", padding: "0.5rem 0" }}>
+                      No matching {isSale ? "dishes" : "ingredients"} found.
+                    </div>
+                  ) : (
+                    filteredManualGroups.map(([cat, list]) => (
+                      <div key={cat}>
+                        <div
+                          style={{
+                            fontSize: "0.74rem",
+                            fontWeight: 800,
+                            color: "#1C274C",
+                            textTransform: "uppercase",
+                            letterSpacing: "0.04em",
+                            marginBottom: "0.35rem",
+                            borderBottom: "1px solid #e2e8f0",
+                            paddingBottom: "2px",
+                          }}
+                        >
+                          {cat} ({list.length})
+                        </div>
+                        <div style={{ display: "flex", gap: "0.4rem", flexWrap: "wrap" }}>
+                          {list.map((item) => {
+                            const inBatchQty = lineQtyByItemId[item.id];
+                            const isSelected = inBatchQty !== undefined;
+                            return (
+                              <button
+                                key={item.id}
+                                type="button"
+                                disabled={isLocked}
+                                onClick={() => handleManualAdd(item)}
+                                style={{
+                                  minHeight: "34px",
+                                  padding: "0.28rem 0.65rem",
+                                  fontSize: "0.8rem",
+                                  textAlign: "left",
+                                  background: isSelected ? "var(--brand-light)" : "#f8fafc",
+                                  borderColor: isSelected ? "var(--brand-primary)" : "#cbd5e1",
+                                  color: "var(--ink)",
+                                  display: "inline-flex",
+                                  alignItems: "center",
+                                  gap: "0.4rem",
+                                }}
+                                title={`Click to add ${item.name}${item.barcode ? ` (${item.barcode})` : ""}`}
+                              >
+                                <span style={{ fontWeight: 700 }}>{item.name}</span>
+                                {!isSale && (
+                                  <span style={{ fontSize: "0.72rem", color: "#64748b" }}>
+                                    ({formatQty(item.current_stock || 0, item.base_unit || item.unit)})
+                                  </span>
+                                )}
+                                {isSale && item.price > 0 && (
+                                  <span style={{ fontSize: "0.72rem", color: "#64748b" }}>
+                                    ৳{(item.price / 100).toFixed(0)}
+                                  </span>
+                                )}
+                                {isSelected && (
+                                  <span
+                                    style={{
+                                      fontSize: "0.7rem",
+                                      fontWeight: 800,
+                                      padding: "1px 6px",
+                                      borderRadius: "999px",
+                                      background: "var(--brand-primary)",
+                                      color: "#fff",
+                                    }}
+                                  >
+                                    {isSale ? `×${inBatchQty}` : formatQty(inBatchQty, item.base_unit || item.unit)}
+                                  </span>
+                                )}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    ))
+                  )}
+                </div>
               </div>
-            </div>
-          )}
+            )}
+          </div>
 
           {msg.text && (
             <div
