@@ -128,8 +128,9 @@ def translate_bn(texts: Iterable[str], timeout_ms: Optional[int] = None) -> Dict
         from google import genai
         from google.genai import types
         client = genai.Client(api_key=os.getenv("GEMINI_API_KEY"), http_options=types.HttpOptions(timeout=timeout_ms or int(os.getenv("GEMINI_TRANSLATE_TIMEOUT_MS", "20000"))))
-        resp = client.models.generate_content(
-            model=os.getenv("GEMINI_MODEL", "gemini-3.8-flash"),
+        from app.services.bazaar_parser import gemini_generate
+        resp = gemini_generate(
+            client,
             contents=json.dumps(texts, ensure_ascii=False),
             config=types.GenerateContentConfig(
                 system_instruction=_TRANSLATE_SYSTEM,

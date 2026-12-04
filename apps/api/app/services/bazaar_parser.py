@@ -18,6 +18,23 @@ from app.services.bangla import dict_bn, has_bangla
 log = logging.getLogger("easypos.bazaar")
 
 AI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.8-flash")
+# Tried in order when the main model is busy (503), rate-limited (429) or missing (404).
+FALLBACK_MODELS = [m.strip() for m in os.getenv("GEMINI_FALLBACK_MODELS", "gemini-3.5-flash-lite,gemini-3.1-flash-lite").split(",") if m.strip()]
+_RETRYABLE = {404, 429, 500, 503, 504}
+
+
+def gemini_generate(client, contents, config):
+    """generate_content on the main model, then each fallback model if Google says busy/limited."""
+    from google.genai import errors
+    models = list(dict.fromkeys([AI_MODEL] + FALLBACK_MODELS))
+    for i, model in enumerate(models):
+        try:
+            return client.models.generate_content(model=model, contents=contents, config=config)
+        except errors.APIError as e:
+            if getattr(e, "code", None) in _RETRYABLE and i < len(models) - 1:
+                log.warning("Gemini %s failed (%s), trying %s", model, getattr(e, "code", "?"), models[i + 1])
+                continue
+            raise
 
 _BN_DIGITS = str.maketrans("০১২৩৪৫৬৭৮৯", "0123456789")
 
@@ -207,8 +224,8 @@ def ai_parse(text: str, shops: List[Dict], routes: Dict[str, Dict]) -> Optional[
             api_key=os.getenv("GEMINI_API_KEY"),
             http_options=types.HttpOptions(timeout=AI_TIMEOUT_MS),  # milliseconds
         )
-        resp = client.models.generate_content(
-            model=AI_MODEL,
+        resp = gemini_generate(
+            client,
             contents=user_msg,
             config=types.GenerateContentConfig(
                 system_instruction=_SYSTEM,

@@ -250,3 +250,26 @@ def test_background_ai_failure_leaves_basic_sorting(monkeypatch):
     assert r.status_code == 200
     after = client.get(f"/bazaar/requisitions/{r.json()['id']}", headers=_h()).json()
     assert after["parser"] == "rules" and after["lines"][0]["name"].lower().startswith("zzqwxz")
+
+
+def test_busy_main_model_falls_back_to_backup_model(monkeypatch):
+    # Google answered "503 high demand" for the main model; the backup model must be tried.
+    from google import genai
+    from google.genai import errors
+    from app.services import bazaar_parser
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key")
+    used = []
+    reply = {"lines": [{"name": "tomato", "name_bn": "টমেটো", "qty": 2, "unit": "kg", "shop_id": 1,
+                        "unsure": False, "reason": "", "original_text": "tomato 2 kg"}]}
+
+    class _Models:
+        def generate_content(self, model, contents, config):
+            used.append(model)
+            if model == bazaar_parser.AI_MODEL:
+                raise errors.APIError(503, {"error": {"code": 503, "message": "high demand", "status": "UNAVAILABLE"}})
+            return type("R", (), {"text": json.dumps(reply)})()
+
+    monkeypatch.setattr(genai, "Client", lambda **kw: type("C", (), {"models": _Models()})())
+    lines, parser = parse_requisition("tomato 2 kg", [{"id": 1, "name": "Veg", "sells": "vegetables"}], {})
+    assert parser == "ai" and lines[0]["shop_id"] == 1
+    assert used == [bazaar_parser.AI_MODEL, bazaar_parser.FALLBACK_MODELS[0]]
