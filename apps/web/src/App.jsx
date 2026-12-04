@@ -1515,11 +1515,11 @@ export default function App() {
               </span>
             </div>
           </div>
-          <span className="header-hide-xs" style={{ fontSize: "0.82rem", color: "var(--ink-muted)", fontWeight: 600, background: "var(--paper-subtle)", padding: "3px 10px", borderRadius: "999px", display: "inline-flex", alignItems: "center", gap: "0.35rem" }}>
+          <span className="header-hide-xs header-hide-laptop" style={{ fontSize: "0.82rem", color: "var(--ink-muted)", fontWeight: 600, background: "var(--paper-subtle)", padding: "3px 10px", borderRadius: "999px", display: "inline-flex", alignItems: "center", gap: "0.35rem" }}>
             <IconLocation size={14} color="#64748b" />
             <span>{me.branch || "Uttara"}</span>
           </span>
-          <span className={`status-badge header-hide-xs ${isOnline ? "online" : "offline"}`}>
+          <span className={`status-badge header-hide-xs header-hide-laptop ${isOnline ? "online" : "offline"}`}>
             <span className="live-dot" style={{ background: isOnline ? "var(--emerald)" : "var(--rose)" }}></span>
             {isOnline ? "Online" : "Offline Outbox"}
           </span>
