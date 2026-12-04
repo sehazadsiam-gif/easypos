@@ -1497,7 +1497,7 @@ export default function App() {
   return (
     <>
       <header>
-        <div style={{ display: "flex", alignItems: "center", gap: "0.85rem", flexWrap: "wrap" }}>
+        <div className="header-left" style={{ display: "flex", alignItems: "center", gap: "0.85rem", flexWrap: "wrap" }}>
           {canGoBack && !isChef && (
             <button className="btn-back" onClick={goBack} title="Go back to previous screen">
               <IconArrowLeft size={16} />
@@ -1505,21 +1505,21 @@ export default function App() {
             </button>
           )}
           <div className="brand-badge" onClick={!isChef ? home : undefined} style={{ cursor: isChef ? "default" : "pointer", display: "flex", alignItems: "center", gap: "0.65rem" }} title={isChef ? "Bazaar Portal" : "Return to Dashboard"}>
-            <CrownLogo size={36} />
+            <CrownLogo size={34} />
             <div style={{ display: "flex", flexDirection: "column", lineHeight: 1 }}>
-              <span style={{ fontSize: "1.25rem", fontWeight: 900, letterSpacing: "-0.035em", background: "linear-gradient(135deg, #1e1b4b 0%, #4338ca 55%, #d97706 100%)", WebkitBackgroundClip: "text", WebkitTextFillColor: "transparent" }}>
+              <span className="header-brand-title" style={{ fontSize: "1.25rem", fontWeight: 900, letterSpacing: "-0.035em", background: "linear-gradient(135deg, #1e1b4b 0%, #4338ca 55%, #d97706 100%)", WebkitBackgroundClip: "text", WebkitTextFillColor: "transparent" }}>
                 crownpointofsale
               </span>
-              <span style={{ fontSize: "0.62rem", fontWeight: 700, letterSpacing: "0.08em", textTransform: "uppercase", color: "var(--ink-muted)", marginTop: "2px" }}>
+              <span className="header-hide-xs" style={{ fontSize: "0.62rem", fontWeight: 700, letterSpacing: "0.08em", textTransform: "uppercase", color: "var(--ink-muted)", marginTop: "2px" }}>
                 Cloud POS
               </span>
             </div>
           </div>
-          <span style={{ fontSize: "0.82rem", color: "var(--ink-muted)", fontWeight: 600, background: "var(--paper-subtle)", padding: "3px 10px", borderRadius: "999px", display: "inline-flex", alignItems: "center", gap: "0.35rem" }}>
+          <span className="header-hide-xs" style={{ fontSize: "0.82rem", color: "var(--ink-muted)", fontWeight: 600, background: "var(--paper-subtle)", padding: "3px 10px", borderRadius: "999px", display: "inline-flex", alignItems: "center", gap: "0.35rem" }}>
             <IconLocation size={14} color="#64748b" />
             <span>{me.branch || "Uttara"}</span>
           </span>
-          <span className={`status-badge ${isOnline ? "online" : "offline"}`}>
+          <span className={`status-badge header-hide-xs ${isOnline ? "online" : "offline"}`}>
             <span className="live-dot" style={{ background: isOnline ? "var(--emerald)" : "var(--rose)" }}></span>
             {isOnline ? "Online" : "Offline Outbox"}
           </span>
@@ -1564,8 +1564,8 @@ export default function App() {
             </button>
           )}
         </div>
-        <div style={{ display: "flex", alignItems: "center", gap: "0.85rem", flexWrap: "wrap" }}>
-          <span style={{ fontSize: "0.88rem", background: "var(--paper-subtle)", padding: "0.3rem 0.75rem", borderRadius: "8px" }}>
+        <div className="header-right" style={{ display: "flex", alignItems: "center", gap: "0.85rem", flexWrap: "wrap" }}>
+          <span className="header-user-pill" style={{ fontSize: "0.88rem", background: "var(--paper-subtle)", padding: "0.3rem 0.75rem", borderRadius: "8px" }}>
             {isChef ? (
               <span style={{ color: "var(--brand-primary)", fontWeight: 700, display: "inline-flex", alignItems: "center", gap: "0.4rem" }}>
                 <IconShoppingBag size={15} />

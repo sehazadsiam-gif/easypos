@@ -2271,7 +2271,7 @@ function MenuApprovedView({ token, api, userRole }) {
         })}
       </div>
 
-      <div className="grid" style={{ gridTemplateColumns: "repeat(auto-fill, minmax(280px, 1fr))", gap: "1rem" }}>
+      <div className="grid" style={{ gridTemplateColumns: "repeat(auto-fill, minmax(min(100%, 260px), 1fr))", gap: "1rem" }}>
         {filtered.map((m) => {
           const isEditing = editingItemId === m.id;
           const hasPrice = m.price != null && m.price > 0;

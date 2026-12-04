@@ -268,8 +268,9 @@ function LineEditor({ req, shops, token, api, onChanged, onApproved }) {
               </select>
               <button className="bz-del" onClick={() => remove(i)} title="Remove item" style={{ minHeight: 34, padding: 0 }}><IconClose size={14} /></button>
               {warn && (
-                <div className="bz-why" style={{ fontSize: "0.78rem", color: "#92400e" }}>
-                  ⚠ {l.flag_reason || [!l.shop_id && "Pick a shop", !hasBangla(l.name_bn) && "Bangla name needed"].filter(Boolean).join("; ")}{l.original_text ? ` · chef wrote "${l.original_text}"` : ""}
+                <div className="bz-why" style={{ fontSize: "0.78rem", color: "#92400e", display: "flex", alignItems: "center", gap: "0.3rem", flexWrap: "wrap" }}>
+                  <IconAlert size={13} color="#92400e" />
+                  <span>{l.flag_reason || [!l.shop_id && "Pick a shop", !hasBangla(l.name_bn) && "Bangla name needed"].filter(Boolean).join("; ")}{l.original_text ? ` · chef wrote "${l.original_text}"` : ""}</span>
                 </div>
               )}
             </div>
@@ -290,10 +291,10 @@ function LineEditor({ req, shops, token, api, onChanged, onApproved }) {
           <button className="danger-solid" onClick={reject} disabled={!!busy}>{busy === "reject" ? "Rejecting…" : "Reject list"}</button>
         </div>
       ) : (
-        <div style={{ display: "flex", gap: "0.5rem", marginTop: "1rem", flexWrap: "wrap", justifyContent: "flex-end" }}>
+        <div className="bz-actions" style={{ display: "flex", gap: "0.5rem", marginTop: "1rem", flexWrap: "wrap", justifyContent: "flex-end" }}>
           <button onClick={() => setRejecting(true)} disabled={!!busy}>Reject</button>
           <button onClick={save} disabled={!!busy}>{busy === "save" ? "Saving…" : "Save changes"}</button>
-          <button className="primary" onClick={approve} disabled={!!busy} style={{ display: "inline-flex", alignItems: "center", gap: "0.4rem" }}>
+          <button className="primary" onClick={approve} disabled={!!busy} style={{ display: "inline-flex", alignItems: "center", justifyContent: "center", gap: "0.4rem" }}>
             <IconCheck size={16} /> {busy === "approve" ? "Approving…" : "Approve & send"}
           </button>
         </div>
@@ -346,7 +347,7 @@ function SendPanel({ req, token, api, onSentChange }) {
       ) : (
         <p style={{ margin: "0 0 1rem", fontSize: "0.82rem", color: "var(--ink-muted)" }}>Tip: add your own WhatsApp number in the Settings tab to get a full copy of each list.</p>
       )}
-      <div style={{ display: "grid", gap: "0.8rem", gridTemplateColumns: "repeat(auto-fill, minmax(260px, 1fr))" }}>
+      <div style={{ display: "grid", gap: "0.8rem", gridTemplateColumns: "repeat(auto-fill, minmax(min(100%, 260px), 1fr))" }}>
         {msgs.map((m) => (
           <div key={m.shop_id} style={{ border: `1.5px solid ${m.sent_at ? "var(--emerald-border)" : "var(--line)"}`, borderRadius: 12, padding: "0.8rem", background: m.sent_at ? "var(--emerald-light)" : "white" }}>
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", gap: "0.5rem" }}>
