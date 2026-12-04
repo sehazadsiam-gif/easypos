@@ -241,7 +241,7 @@ function LineEditor({ req, shops, token, api, onChanged, onApproved }) {
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "0.6rem", flexWrap: "wrap", marginBottom: "0.8rem" }}>
         <div>
           <h3 style={{ margin: 0 }}>List #{req.id} <small style={{ color: "var(--ink-muted)", fontWeight: 500 }}>from {req.created_by} · {fmtTime(req.created_at)}</small></h3>
-          <small style={{ color: "var(--ink-muted)" }}>{req.parser === "ai" ? "Sorted by AI (Gemini)" : "Sorted automatically (basic mode)"} · shops get the Bangla names{flaggedCount ? ` · ${flaggedCount} need a look` : " · all items matched"}</small>
+          <small style={{ color: "var(--ink-muted)" }}>{req.parser === "sorting" ? "⏳ AI is sorting this list… it updates by itself in a few seconds" : req.parser === "ai" ? "Sorted by AI (Gemini)" : "Sorted automatically (basic mode)"} · shops get the Bangla names{flaggedCount ? ` · ${flaggedCount} need a look` : " · all items matched"}</small>
         </div>
       </div>
 
@@ -532,7 +532,9 @@ export function BazaarManagerView({ token, api, me, onPendingChange }) {
     } catch (e) {}
   }, [api, token, onPendingChange]);
 
-  useEffect(() => { load(); const t = setInterval(load, 20000); return () => clearInterval(t); }, [load]);
+  // check every 4 s while the AI is still sorting a list, otherwise every 20 s
+  const sorting = reqs.some((r) => r.parser === "sorting");
+  useEffect(() => { load(); const t = setInterval(load, sorting ? 4000 : 20000); return () => clearInterval(t); }, [load, sorting]);
 
   const pending = reqs.filter((r) => r.status === "pending");
   const unsent = (r) => {
@@ -596,7 +598,7 @@ export function BazaarManagerView({ token, api, me, onPendingChange }) {
           <div>
             <button onClick={() => setOpenId(null)} style={{ marginBottom: "0.8rem" }}>← All lists</button>
             <LineEditor
-              key={openId}
+              key={`${openId}-${pending.find((r) => r.id === openId).parser === "sorting"}`}
               req={pending.find((r) => r.id === openId)}
               shops={shops}
               token={token}

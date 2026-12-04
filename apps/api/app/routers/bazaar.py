@@ -1,16 +1,17 @@
 """Bazaar requisitions: chef submits a free-typed list, AI sorts it by shop,
 the owner/manager edits and approves, then sends each shop its part on WhatsApp
 (tap-to-send links from the approver's own WhatsApp)."""
+import logging
 import re
 from datetime import timedelta, timezone
 from typing import List, Optional
 from urllib.parse import quote
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy.exc import IntegrityError
 
-from app.database import now
+from app.database import Session, now
 from app.dependencies import get_db, auth, apply_postgres_rls
 from app.models import (
     Tenant, User, BazaarShop, BazaarItemRoute,
@@ -21,6 +22,8 @@ from app.services.bazaar_parser import parse_requisition, normalize_key, item_ke
 from app.services.bangla import dict_bn, translate_bn, has_bangla, has_latin, qty_bn, date_bn, bn_digits
 
 router = APIRouter(prefix="/bazaar", tags=["bazaar"])
+log = logging.getLogger("easypos.bazaar")
+SORTING_STALE = timedelta(minutes=3)  # a "sorting" list older than this lost its background job (restart)
 
 APPROVERS = ("owner",)
 DHAKA = timezone(timedelta(hours=6))
@@ -98,7 +101,7 @@ def _settings(db, tid) -> BazaarSetting:
         db.flush()
     return st
 
-def _fill_bangla(lines: List[dict], routes: dict):
+def _fill_bangla(lines: List[dict], routes: dict, translate: bool = True):
     """Every line must carry a Bangla name: owner's earlier choice, dictionary, then Gemini.
     Lines still without one are flagged so the owner types it."""
     for ln in lines:
@@ -107,7 +110,7 @@ def _fill_bangla(lines: List[dict], routes: dict):
         route = routes.get(normalize_key(ln["name"]))
         ln["name_bn"] = ln["name"] if has_bangla(ln["name"]) else ((route or {}).get("name_bn") or dict_bn(ln["name"]))
     missing = [ln["name"] for ln in lines if not ln.get("name_bn")]
-    found = translate_bn(missing) if missing else {}
+    found = translate_bn(missing) if (missing and translate) else {}
     for ln in lines:
         if not ln.get("name_bn"):
             ln["name_bn"] = found.get(ln["name"].strip())
@@ -160,7 +163,7 @@ def _serialize(db, r: BazaarRequisition, shops_by_id=None):
     return {
         "id": r.id,
         "status": r.status,
-        "parser": r.parser,
+        "parser": _parser_state(r),
         "raw_text": r.raw_text,
         "note": r.note,
         "needed_by": r.needed_by,
@@ -185,6 +188,46 @@ def _serialize(db, r: BazaarRequisition, shops_by_id=None):
             "original_text": ln.original_text,
         } for ln in lines],
     }
+
+def _parser_state(r: BazaarRequisition) -> str:
+    if r.parser == "sorting" and r.created_at:
+        created = r.created_at if r.created_at.tzinfo else r.created_at.replace(tzinfo=timezone.utc)
+        if now() - created > SORTING_STALE:
+            return "rules"
+    return r.parser or "rules"
+
+def _ai_sort(rid: int, tid: int):
+    """Runs after the chef's list is saved, so the chef never waits on Gemini.
+    Replaces the quick rule-based lines with the AI's, unless the owner already touched the list."""
+    db = Session()
+    try:
+        apply_postgres_rls(db, tid)
+        r = db.query(BazaarRequisition).filter_by(tenant_id=tid, id=rid).first()
+        if not r or r.parser != "sorting":
+            return
+        shops = [_shop_dict(s) for s in _shops(db, tid)]
+        routes = _routes(db, tid)
+        lines, parser = parse_requisition(r.raw_text, shops, routes)
+        _fill_bangla(lines, routes)
+        db.refresh(r)
+        if r.status != "pending" or r.parser != "sorting":
+            return  # owner edited, approved or rejected meanwhile: keep their version
+        if lines:
+            _replace_lines(db, r, lines)
+        r.parser = parser
+        db.commit()
+    except Exception:
+        log.exception("Bazaar background sorting failed for list %s", rid)
+        db.rollback()
+        try:
+            r = db.query(BazaarRequisition).filter_by(tenant_id=tid, id=rid).first()
+            if r and r.parser == "sorting":
+                r.parser = "rules"
+                db.commit()
+        except Exception:
+            db.rollback()
+    finally:
+        db.close()
 
 def _replace_lines(db, r: BazaarRequisition, lines: List[dict]):
     db.query(BazaarRequisitionLine).filter_by(tenant_id=r.tenant_id, requisition_id=r.id).delete()
@@ -298,7 +341,7 @@ def save_settings(b: SettingsIn, u=Depends(auth), db=Depends(get_db)):
     return {"manager_phone": st.manager_phone or "", "business_name_bn": st.business_name_bn or ""}
 
 @router.post("/requisitions")
-def submit_requisition(b: RequisitionIn, u=Depends(auth), db=Depends(get_db)):
+def submit_requisition(b: RequisitionIn, background: BackgroundTasks, u=Depends(auth), db=Depends(get_db)):
     if u.get("role") not in ("chef",) + APPROVERS:
         raise HTTPException(403, "Only chefs or managers can submit a bazaar list")
     apply_postgres_rls(db, u["tid"])
@@ -308,8 +351,13 @@ def submit_requisition(b: RequisitionIn, u=Depends(auth), db=Depends(get_db)):
             return _serialize(db, dup)
     shops = [_shop_dict(s) for s in _shops(db, u["tid"])]
     routes = _routes(db, u["tid"])
-    lines, parser = parse_requisition(b.raw_text, shops, routes)
-    _fill_bangla(lines, routes)
+    # Save straight away with the quick parser; Gemini sorts it in the background (it can take 20-40 s,
+    # which used to hit the 60 s gateway limit and show the chef a 504).
+    use_ai = ai_available()
+    lines, parser = parse_requisition(b.raw_text, shops, routes, use_ai=False)
+    _fill_bangla(lines, routes, translate=not use_ai)
+    if use_ai:
+        parser = "sorting"
     if not lines:
         raise HTTPException(400, "Couldn't find any items in that list")
     r = BazaarRequisition(
@@ -326,6 +374,8 @@ def submit_requisition(b: RequisitionIn, u=Depends(auth), db=Depends(get_db)):
         return _serialize(db, dup)
     _replace_lines(db, r, lines)
     db.commit()
+    if use_ai:
+        background.add_task(_ai_sort, r.id, u["tid"])
     return _serialize(db, r)
 
 @router.get("/requisitions")
@@ -373,6 +423,8 @@ def update_lines(rid: int, b: LinesUpdateIn, u=Depends(auth), db=Depends(get_db)
         raise HTTPException(400, "A list needs at least one item")
     _fill_bangla(lines, _routes(db, u["tid"]))
     _replace_lines(db, r, lines)
+    if r.parser == "sorting":
+        r.parser = "rules"  # the owner's edit wins over a background sort still running
     if b.note is not None:
         r.note = b.note.strip() or None
     if b.needed_by is not None:
@@ -413,8 +465,12 @@ def approve_requisition(rid: int, u=Depends(auth), db=Depends(get_db)):
                 db.add(BazaarItemRoute(tenant_id=u["tid"], item_key=okey, display_name=ln.name, name_bn=ln.name_bn,
                                        unit=ln.unit, shop_id=ln.shop_id))
         db.flush()
-    r.needed_by_bn = _to_bangla(r.needed_by)
-    r.note_bn = _to_bangla(r.note)
+    free = [t for t in (r.needed_by, r.note) if t and has_latin(t)]
+    found = translate_bn(free) if free else {}
+    r.needed_by_bn = found.get((r.needed_by or "").strip()) or r.needed_by
+    r.note_bn = found.get((r.note or "").strip()) or r.note
+    if r.parser == "sorting":
+        r.parser = "rules"
     r.status, r.approved_by, r.approved_at = "approved", u["uid"], now()
     db.commit()
     return _serialize(db, r)

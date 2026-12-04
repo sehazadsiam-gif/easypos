@@ -169,6 +169,9 @@ _SCHEMA = {
 }
 
 
+AI_TIMEOUT_MS = int(os.getenv("GEMINI_TIMEOUT_MS", "25000"))  # keep well under the 60 s proxy limit
+
+
 def ai_available() -> bool:
     return bool(os.getenv("GEMINI_API_KEY"))
 
@@ -194,7 +197,7 @@ def ai_parse(text: str, shops: List[Dict], routes: Dict[str, Dict]) -> Optional[
     try:
         client = genai.Client(
             api_key=os.getenv("GEMINI_API_KEY"),
-            http_options=types.HttpOptions(timeout=60_000),  # milliseconds
+            http_options=types.HttpOptions(timeout=AI_TIMEOUT_MS),  # milliseconds
         )
         resp = client.models.generate_content(
             model=AI_MODEL,
@@ -255,9 +258,9 @@ def ai_parse(text: str, shops: List[Dict], routes: Dict[str, Dict]) -> Optional[
     return out
 
 
-def parse_requisition(text: str, shops: List[Dict], routes: Dict[str, Dict]):
+def parse_requisition(text: str, shops: List[Dict], routes: Dict[str, Dict], use_ai: bool = True):
     """Returns (lines, parser_name). Every line gets a shop or a flag."""
-    lines = ai_parse(text, shops, routes)
+    lines = ai_parse(text, shops, routes) if use_ai else None
     parser = "ai"
     if lines is None:
         lines, parser = rule_parse(text, shops, routes), "rules"

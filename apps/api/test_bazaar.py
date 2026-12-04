@@ -224,3 +224,29 @@ def test_similar_learned_item_gives_shop_but_not_name():
     assert lines[0]["name_bn"] is None  # not the same item, so its Bangla isn't reused
     lines, _ = parse_requisition("chicken breast 3 kg", [{"id": 7, "name": "Meat", "sells": ""}], routes)
     assert lines[0]["name_bn"] == "মুরগির বুকের মাংস"
+
+
+def test_submit_saves_instantly_and_ai_sorts_in_background(monkeypatch):
+    # The chef must not wait on Gemini (that hit the 60 s gateway limit = 504).
+    from google import genai
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key")
+    owner = _h()
+    shop = client.post("/bazaar/shops", headers=owner, json={"name": "Dairy qwxz", "phone": "01744444444", "sells": ""}).json()
+    reply = {"lines": [{"name": "Milk", "name_bn": "দুধ", "qty": 5, "unit": "ltr", "shop_id": shop["id"],
+                        "unsure": False, "reason": "", "original_text": "milk 5 ltr"}]}
+    monkeypatch.setattr(genai, "Client", _FakeGemini(reply=reply))
+    r = client.post("/bazaar/requisitions", headers=owner, json={"raw_text": "milk 5 ltr"})
+    assert r.status_code == 200 and r.json()["parser"] == "sorting"   # saved before the AI ran
+    after = client.get(f"/bazaar/requisitions/{r.json()['id']}", headers=owner).json()
+    assert after["parser"] == "ai" and after["lines"][0]["shop_id"] == shop["id"]
+    client.put(f"/bazaar/shops/{shop['id']}", headers=owner, json={"name": "Dairy qwxz", "phone": "01744444444", "sells": "", "active": False})
+
+
+def test_background_ai_failure_leaves_basic_sorting(monkeypatch):
+    from google import genai
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key")
+    monkeypatch.setattr(genai, "Client", _FakeGemini(error=RuntimeError("timeout")))
+    r = client.post("/bazaar/requisitions", headers=_h(), json={"raw_text": "zzqwxz 2 pcs"})
+    assert r.status_code == 200
+    after = client.get(f"/bazaar/requisitions/{r.json()['id']}", headers=_h()).json()
+    assert after["parser"] == "rules" and after["lines"][0]["name"].lower().startswith("zzqwxz")
