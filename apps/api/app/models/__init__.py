@@ -304,3 +304,81 @@ class PracticeStockMovement(Base):
     qty_change = Column(Float)
     reason = Column(String, nullable=True)
     created_at = Column(DateTime, default=now)
+
+# =========================================================================
+# BAZAAR REQUISITIONS (chef list -> AI sorting -> approval -> WhatsApp per shop)
+# =========================================================================
+
+class BazaarShop(Base):
+    __tablename__ = "bazaar_shops"
+    id = Column(Integer, primary_key=True)
+    tenant_id = Column(Integer, index=True)
+    name = Column(String)
+    phone = Column(String)  # as entered, e.g. 01712345678
+    sells = Column(String, default="")  # free text hint for the AI, e.g. "chicken, eggs"
+    active = Column(Boolean, default=True)
+    sort_order = Column(Integer, default=0)
+    created_at = Column(DateTime, default=now)
+
+class BazaarItemRoute(Base):
+    """Learned item -> shop mapping, saved every time a list is approved."""
+    __tablename__ = "bazaar_item_routes"
+    id = Column(Integer, primary_key=True)
+    tenant_id = Column(Integer, index=True)
+    item_key = Column(String, index=True)  # normalized lowercase name
+    display_name = Column(String)
+    name_bn = Column(String, nullable=True)  # Bangla name the owner approved
+    unit = Column(String, nullable=True)
+    shop_id = Column(Integer, ForeignKey("bazaar_shops.id"))
+    updated_at = Column(DateTime, default=now)
+    __table_args__ = (UniqueConstraint("tenant_id", "item_key"),)
+
+class BazaarRequisition(Base):
+    __tablename__ = "bazaar_requisitions"
+    id = Column(Integer, primary_key=True)
+    tenant_id = Column(Integer, index=True)
+    client_uuid = Column(String, nullable=True)
+    raw_text = Column(Text)
+    note = Column(String, nullable=True)
+    needed_by = Column(String, nullable=True)
+    note_bn = Column(String, nullable=True)  # Bangla versions used in shop messages
+    needed_by_bn = Column(String, nullable=True)
+    status = Column(String, default="pending", index=True)  # pending, approved, rejected
+    parser = Column(String, default="rules")  # "ai" or "rules"
+    reject_reason = Column(String, nullable=True)
+    created_by = Column(Integer, ForeignKey("users.id"), nullable=True)
+    created_at = Column(DateTime, default=now)
+    approved_by = Column(Integer, ForeignKey("users.id"), nullable=True)
+    approved_at = Column(DateTime, nullable=True)
+    __table_args__ = (UniqueConstraint("tenant_id", "client_uuid"),)
+
+class BazaarRequisitionLine(Base):
+    __tablename__ = "bazaar_requisition_lines"
+    id = Column(Integer, primary_key=True)
+    tenant_id = Column(Integer, index=True)
+    requisition_id = Column(Integer, ForeignKey("bazaar_requisitions.id"), index=True)
+    sort = Column(Integer, default=0)
+    name = Column(String)
+    name_bn = Column(String, nullable=True)  # what the shop sees on WhatsApp
+    qty = Column(Float, nullable=True)
+    unit = Column(String, default="")
+    shop_id = Column(Integer, ForeignKey("bazaar_shops.id"), nullable=True)
+    flagged = Column(Boolean, default=False)
+    flag_reason = Column(String, nullable=True)
+    original_text = Column(String, nullable=True)
+
+class BazaarSend(Base):
+    __tablename__ = "bazaar_sends"
+    id = Column(Integer, primary_key=True)
+    tenant_id = Column(Integer, index=True)
+    requisition_id = Column(Integer, ForeignKey("bazaar_requisitions.id"), index=True)
+    shop_id = Column(Integer, ForeignKey("bazaar_shops.id"))
+    sent_by = Column(Integer, ForeignKey("users.id"), nullable=True)
+    sent_at = Column(DateTime, default=now)
+
+class BazaarSetting(Base):
+    __tablename__ = "bazaar_settings"
+    id = Column(Integer, primary_key=True)
+    tenant_id = Column(Integer, unique=True, index=True)
+    manager_phone = Column(String, nullable=True)  # purchase manager's WhatsApp: chef alerts + copies
+    business_name_bn = Column(String, nullable=True)  # heading of shop messages, e.g. ক্রাউন কফি

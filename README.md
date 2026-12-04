@@ -26,3 +26,11 @@ Login (JWT) · multi-tenant `tenant_id` on every table · shifts (open/close, ca
 Offline outbox sync · recipes + inventory + Daily Bazar · KOT/receipt print agent · voids/refunds with manager PIN · roles enforcement · Postgres RLS · super-admin · billing.
 
 Before production: change `JWT_SECRET`, enable HTTPS, set up off-server backups.
+
+## Bazaar requisitions (chef → AI → approval → WhatsApp)
+- **Chef** logs in with their own password and types the bazaar list like a WhatsApp message.
+- The list is split into items and sorted by shop. With `GEMINI_API_KEY` set on the API, Google Gemini (free tier) does the sorting (Bangla/Banglish/typos); without it, a basic offline sorter runs and flags anything it can't place.
+- **Owner/Manager** opens **Bazaar Approvals**, edits quantities or shops, taps **Approve & send**, then taps **Send on WhatsApp** for each shop. That opens your own WhatsApp with the order already typed (wa.me link); you press Send.
+- Every approved item→shop choice is remembered, so the same item goes to the same shop next time.
+- Setup: **Bazaar Approvals → Shops** (name, WhatsApp number, what they sell) and **Chefs** (owner adds chef logins).
+- Env: `GEMINI_API_KEY` (optional, free key from aistudio.google.com, turns on AI sorting), `GEMINI_MODEL` (default `gemini-3.8-flash`). If the free daily limit is used up, lists still go through with basic sorting.

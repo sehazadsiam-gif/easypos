@@ -1190,3 +1190,26 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
     print-color-adjust: exact !important;
   }
 }
+
+/* Bazaar approval: one editable row per item */
+.bz-line {
+  display: grid;
+  grid-template-columns: minmax(120px, 1.5fr) minmax(120px, 1.5fr) 72px 84px minmax(130px, 1.4fr) 36px;
+  gap: 0.4rem;
+  align-items: center;
+}
+.bz-line .bz-why { grid-column: 1 / -1; }
+.bz-line input, .bz-line select { min-width: 0; width: 100%; box-sizing: border-box; }
+@media (max-width: 640px) {
+  .bz-line { grid-template-columns: 1fr 1fr 36px; }
+  .bz-line .bz-name { grid-column: 1 / 3; grid-row: 1; }
+  .bz-line .bz-del { grid-column: 3; grid-row: 1; }
+  .bz-line .bz-bn { grid-column: 1 / -1; grid-row: 2; }
+  .bz-line .bz-qty { grid-column: 1; grid-row: 3; }
+  .bz-line .bz-unit { grid-column: 2 / 4; grid-row: 3; }
+  .bz-line .bz-shop { grid-column: 1 / -1; grid-row: 4; }
+  .bz-line .bz-why { grid-row: 5; }
+}
+.bz-two { display: grid; grid-template-columns: 1fr 1fr; gap: 0.5rem; }
+.bz-two > * { min-width: 0; box-sizing: border-box; }
+@media (max-width: 640px) { .bz-two { grid-template-columns: 1fr; } .bz-two > * { grid-column: auto !important; } }

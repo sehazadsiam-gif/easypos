@@ -5,7 +5,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse
 from app.database import VAT, SVC
 from app.seed import seed
-from app.routers import auth, items, shifts, orders, reports, inventory, management, sync, realtime, recipes, batches
+from app.routers import auth, items, shifts, orders, reports, inventory, management, sync, realtime, recipes, batches, bazaar
 
 app = FastAPI(title="Crown Point of Sale API", version="2.1.0")
 
@@ -56,7 +56,7 @@ def config():
     }
 
 # Register all routers both directly and with /api prefix for compatibility
-all_routers = [auth, items, shifts, orders, reports, inventory, recipes, batches, management, sync, realtime]
+all_routers = [auth, items, shifts, orders, reports, inventory, recipes, batches, management, sync, realtime, bazaar]
 for r in all_routers:
     app.include_router(r.router)
     app.include_router(r.router, prefix="/api")
@@ -79,7 +79,7 @@ if os.path.exists(static_dir) and os.path.exists(os.path.join(static_dir, "index
 
     @app.get("/{full_path:path}")
     def serve_frontend_spa(full_path: str):
-        if full_path.startswith(("docs", "redoc", "openapi.json", "auth", "items", "orders", "shifts", "reports", "inventory", "recipes", "batches", "management", "sync", "realtime", "config", "api")):
+        if full_path.startswith(("docs", "redoc", "openapi.json", "auth", "items", "orders", "shifts", "reports", "inventory", "recipes", "batches", "management", "sync", "realtime", "bazaar", "config", "api")):
             raise HTTPException(404, "Not Found")
         target = os.path.join(static_dir, full_path)
         if os.path.isfile(target):

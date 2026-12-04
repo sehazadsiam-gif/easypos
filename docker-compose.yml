@@ -54,6 +54,8 @@ services:
       JWT_SECRET: ${JWT_SECRET:-change-this-jwt-secret-in-production}
       VAT_PCT: ${VAT_PCT:-5}
       SERVICE_PCT: ${SERVICE_PCT:-10}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      GEMINI_MODEL: ${GEMINI_MODEL:-gemini-3.8-flash}
     expose:
       - "8000"
     networks:

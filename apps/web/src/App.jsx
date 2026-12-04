@@ -3,12 +3,13 @@ import { getOutbox, queueOutbox, flushOutbox } from "./outbox";
 import { PrintableBarcodeSheet, BarcodeSvg } from "./BarcodeSheet";
 import { InventorySuite } from "./InventorySuite";
 import { CameraScannerModal } from "./CameraScanner";
+import { ChefBazaarView, BazaarManagerView } from "./BazaarSuite";
 import {
   IconCrown, IconLocation, IconSync, IconBarcode, IconInventory,
   IconFloorPlan, IconReports, IconDineIn, IconTakeaway, IconDelivery,
   IconSearch, IconPrinter, IconCheck, IconAlert, IconClose, IconPlus,
   IconEdit, IconLock, IconUser, IconBuilding, IconDownload, IconBell,
-  IconArrowRight, IconArrowLeft, IconLogOut, IconShield, IconCutlery, IconCamera
+  IconArrowRight, IconArrowLeft, IconLogOut, IconShield, IconCutlery, IconCamera, IconShoppingBag
 } from "./Icons";
 
 const api = async (path, token, body, method) => {
@@ -1351,6 +1352,7 @@ export default function App() {
   const [tablesLayout, setTablesLayout] = useState([]);
   const [installPrompt, setInstallPrompt] = useState(null);
   const [showLogoutConfirm, setShowLogoutConfirm] = useState(false);
+  const [bazaarPending, setBazaarPending] = useState(0);
 
   const token = me?.token;
 
@@ -1381,6 +1383,10 @@ export default function App() {
 
   const refresh = async () => {
     if (!token) return;
+    if (me?.role === "owner" || me?.role === "manager") {
+      api("/bazaar/status", token).then((st) => setBazaarPending(st.pending || 0)).catch(() => {});
+    }
+    if (me?.role === "chef") return;
     try {
       const curShift = await api("/shifts/current", token);
       setShift(curShift);
@@ -1424,7 +1430,9 @@ export default function App() {
 
   const handleLogin = (user) => {
     setMe(user);
-    if (user.role === "manager") {
+    if (user.role === "chef") {
+      setView({ name: "bazaar_chef" });
+    } else if (user.role === "manager") {
       setView({ name: "inventory" });
     } else {
       setView({ name: "home" });
@@ -1433,9 +1441,10 @@ export default function App() {
 
   if (!me) return <Login onLogin={handleLogin} onInstall={installPwa} canInstall={!!installPrompt} />;
 
-  const home = () => setView(me?.role === "manager" ? { name: "inventory" } : { name: "home" });
+  const isChef = me?.role === "chef";
+  const home = () => setView(isChef ? { name: "bazaar_chef" } : me?.role === "manager" ? { name: "inventory" } : { name: "home" });
 
-  const canGoBack = view.name !== "home" && !(me?.role === "manager" && view.name === "inventory");
+  const canGoBack = !isChef && view.name !== "home" && !(me?.role === "manager" && view.name === "inventory");
 
   const goBack = () => {
     if (view.name === "order" && view.channel) {
@@ -1542,14 +1551,27 @@ export default function App() {
               <span>Install App</span>
             </button>
           )}
+          {!isChef && (
           <button className="secondary" onClick={() => setView({ name: "barcode_catalog" })} style={{ padding: "0.25rem 0.75rem", fontSize: "0.8rem", minHeight: "32px", background: "var(--brand-light)", color: "var(--brand-primary)", border: "1.5px solid var(--brand-primary)", display: "inline-flex", alignItems: "center", gap: "0.4rem" }}>
             <IconBarcode size={15} />
             <span>Barcode Catalog</span>
           </button>
+          )}
+          {(me.role === "owner" || me.role === "manager") && (
+            <button className="secondary" onClick={() => setView({ name: "bazaar" })} style={{ padding: "0.25rem 0.75rem", fontSize: "0.8rem", minHeight: "32px", background: bazaarPending ? "#fff7ed" : "var(--brand-light)", color: bazaarPending ? "#c2410c" : "var(--brand-primary)", border: `1.5px solid ${bazaarPending ? "#fb923c" : "var(--brand-primary)"}`, display: "inline-flex", alignItems: "center", gap: "0.4rem" }}>
+              <IconShoppingBag size={15} />
+              <span>Bazaar{bazaarPending ? ` · ${bazaarPending} to approve` : ""}</span>
+            </button>
+          )}
         </div>
         <div style={{ display: "flex", alignItems: "center", gap: "0.85rem", flexWrap: "wrap" }}>
           <span style={{ fontSize: "0.88rem", background: "var(--paper-subtle)", padding: "0.3rem 0.75rem", borderRadius: "8px" }}>
-            {me.role === "manager" ? (
+            {isChef ? (
+              <span style={{ color: "var(--brand-primary)", fontWeight: 700, display: "inline-flex", alignItems: "center", gap: "0.4rem" }}>
+                <IconShoppingBag size={15} />
+                <span>Chef · Bazaar</span>
+              </span>
+            ) : me.role === "manager" ? (
               <span style={{ color: "var(--brand-primary)", fontWeight: 700, display: "inline-flex", alignItems: "center", gap: "0.4rem" }}>
                 <IconInventory size={15} />
                 <span>Manager · Inventory Portal</span>
@@ -1569,7 +1591,7 @@ export default function App() {
             {" · "}
             <b>{me.name}</b> <small style={{ color: "var(--ink-muted)" }}>({me.role === "owner" ? "Owner · Executive" : me.role})</small>
           </span>
-          {me.role !== "manager" && (
+          {me.role !== "manager" && !isChef && (
             shift ? (
               <button className="warn" style={{ minHeight: "36px", padding: "0.35rem 0.95rem" }} onClick={closeShift}>
                 Close Shift
@@ -1599,7 +1621,7 @@ export default function App() {
             </h3>
             <p style={{ margin: "0 0 1.4rem", color: "var(--ink-muted)", fontSize: "0.9rem", lineHeight: 1.5 }}>
               Signed in as <b style={{ color: "var(--ink)" }}>{me.name}</b>.
-              {shift && me.role !== "manager"
+              {shift && me.role !== "manager" && !isChef
                 ? ` Your active shift (${shift.label}) will remain open until closed.`
                 : " You will be returned to the secure staff sign-in screen."}
             </p>
@@ -1644,7 +1666,11 @@ export default function App() {
           />
         )}
 
-        {view.name === "home" && (
+        {isChef && <ChefBazaarView token={token} api={api} me={me} />}
+
+        {!isChef && view.name === "bazaar" && <BazaarManagerView token={token} api={api} me={me} onPendingChange={setBazaarPending} />}
+
+        {!isChef && view.name === "home" && (
           me.role === "manager" ? (
             <InventorySuite token={token} api={api} userRole={me.role} onBack={home} />
           ) : (
@@ -1688,6 +1714,18 @@ export default function App() {
                 <div>
                   <div style={{ fontSize: "1.15rem", fontWeight: 800, color: "var(--brand-primary)" }}>Inventory & Stock</div>
                   <span style={{ fontSize: "0.82rem", color: "var(--ink-muted)" }}>Daily Bazar, Opening Stock & Ledger</span>
+                </div>
+              </button>
+
+              <button className="tile" onClick={() => setView({ name: "bazaar" })} style={{ minHeight: "125px", ...(bazaarPending ? { border: "1.5px solid #fb923c", background: "#fff7ed" } : {}) }}>
+                <div style={{ width: "38px", height: "38px", borderRadius: "10px", background: "var(--brand-light)", display: "flex", alignItems: "center", justifyContent: "center", color: "var(--brand-primary)" }}>
+                  <IconShoppingBag size={20} />
+                </div>
+                <div>
+                  <div style={{ fontSize: "1.15rem", fontWeight: 800, color: "var(--brand-primary)" }}>Bazaar Approvals</div>
+                  <span style={{ fontSize: "0.82rem", color: bazaarPending ? "#c2410c" : "var(--ink-muted)", fontWeight: bazaarPending ? 700 : 400 }}>
+                    {bazaarPending ? `${bazaarPending} chef list${bazaarPending > 1 ? "s" : ""} waiting` : "Chef lists → shops on WhatsApp"}
+                  </span>
                 </div>
               </button>
 
