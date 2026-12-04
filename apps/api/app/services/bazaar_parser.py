@@ -138,8 +138,8 @@ For each item:
 - name_bn: a complete Bangla translation of that full name, in Bangla script, the way a Bangladeshi shopkeeper would say it. Keep every detail from the name; do not drop words. Write brand names in Bangla letters (e.g. "নিউটেলা"). If the chef typed in Bangla, copy it as typed.
 - qty: the number, or null if the chef gave none.
 - unit: kg, g, ltr, ml, pcs, tray, dozen, hali, packet, bottle, can, box, bag, bundle, or "" if none.
-- shop_id: the id of the shop that sells it, using the known items first, then each shop's description. null if no shop clearly fits.
-- unsure: true if you guessed the item, the quantity or the shop; say why in reason. Otherwise false and reason "".
+- shop_id: the shop that sells it. Use the known items first. Otherwise read each shop's name and what it sells, and use common sense about product types: a shop that sells "vegetables" also gets tomato, capsicum or coriander even if they aren't listed word for word; "meat" covers chicken, beef and mutton; a grocery (mudi) shop gets rice, dal, oil, spices, sugar and packaged goods. Always pick the single most likely shop. Use null only when no shop could reasonably sell it.
+- unsure: true only when something doesn't make sense and a person should check it: you can't tell what the item is, the quantity looks wrong (e.g. 50 kg of salt for a café, or no quantity), or two shops fit equally well. Say what to check in reason, in a few plain English words. Otherwise false and reason "".
 - original_text: the chef's exact words for this item, copied character for character, including the quantity.
 
 Do not invent items, merge different items, or drop any. A line that is only a note (like "urgent" or "before 10am") is not an item."""

@@ -52,6 +52,8 @@ def test_full_bazaar_flow_chef_to_whatsapp():
     owner = _h()
     # letters only, from a set that can't spell a real item (so the Bangla dictionary never matches)
     tag = "".join("qwxzvj"[int(c, 16) % 6] for c in uuid.uuid4().hex[:8])
+    # long random part so it never looks "close" to an unknown item learned in an earlier run
+    unk = "zz" + "".join("qwxzvj"[int(c, 16) % 6] for c in uuid.uuid4().hex[:24])
     meat = client.post("/bazaar/shops", headers=owner, json={"name": f"Chicken {tag}", "phone": "01711111111", "sells": f"chick{tag}, murgi"}).json()
     veg = client.post("/bazaar/shops", headers=owner, json={"name": f"Veg {tag}", "phone": "01722222222", "sells": f"onion{tag}, alu"}).json()
 
@@ -62,7 +64,7 @@ def test_full_bazaar_flow_chef_to_whatsapp():
     chef = _h(emp, "pw" + tag)
 
     cu = str(uuid.uuid4())
-    r = client.post("/bazaar/requisitions", headers=chef, json={"raw_text": f"chick{tag} 12kg\nonion{tag} 5 kg\nzzunknown{tag} 2 pcs", "needed_by": "Today 10 AM", "client_uuid": cu})
+    r = client.post("/bazaar/requisitions", headers=chef, json={"raw_text": f"chick{tag} 12kg\nonion{tag} 5 kg\n{unk} 2 pcs", "needed_by": "Today 10 AM", "client_uuid": cu})
     assert r.status_code == 200, r.text
     req = r.json()
     assert req["status"] == "pending" and len(req["lines"]) == 3
@@ -76,15 +78,13 @@ def test_full_bazaar_flow_chef_to_whatsapp():
     # approval blocked until every line has a shop
     assert client.post(f"/bazaar/requisitions/{req['id']}/approve", headers=owner).status_code == 400
 
-    # made-up item names have no Bangla yet: flagged, and approval is blocked until it's typed
-    assert all("Bangla name needed" in (l["flag_reason"] or "") for l in req["lines"])
+    # Bangla name is optional: a missing one never flags a line or blocks approval
+    assert not any("Bangla" in (l["flag_reason"] or "") for l in req["lines"])
     lines = [{"name": l["name"], "qty": l["qty"], "unit": l["unit"], "shop_id": l["shop_id"] or veg["id"]} for l in req["lines"]]
     lines[0]["qty"] = 15
     r = client.put(f"/bazaar/requisitions/{req['id']}/lines", headers=owner, json={"lines": lines})
     assert r.status_code == 200 and r.json()["lines"][0]["qty"] == 15
-    r = client.post(f"/bazaar/requisitions/{req['id']}/approve", headers=owner)
-    assert r.status_code == 400 and "Bangla" in r.json()["detail"]
-    for l, bn in zip(lines, ["মুরগি", "পেঁয়াজ", "অজানা জিনিস"]):
+    for l, bn in zip(lines, ["মুরগি", "পেঁয়াজ", ""]):
         l["name_bn"] = bn
     client.put(f"/bazaar/requisitions/{req['id']}/lines", headers=owner, json={"lines": lines, "needed_by": "আজ সকাল ১০টা"})
     assert client.post(f"/bazaar/requisitions/{req['id']}/approve", headers=owner).json()["status"] == "approved"
@@ -105,10 +105,10 @@ def test_full_bazaar_flow_chef_to_whatsapp():
     assert client.post(f"/bazaar/requisitions/{req['id']}/sent", headers=owner, json={"shop_id": meat["id"]}).status_code == 200
     assert client.get(f"/bazaar/requisitions/{req['id']}", headers=owner).json()["sent_shop_ids"] == [meat["id"]]
 
-    # learned: the unknown item now routes to Veg automatically, with its approved Bangla name
-    r = client.post("/bazaar/requisitions", headers=chef, json={"raw_text": f"zzunknown{tag} 4 pcs"}).json()
+    # learned: the unknown item now routes to Veg automatically (it was approved without a Bangla name)
+    r = client.post("/bazaar/requisitions", headers=chef, json={"raw_text": f"{unk} 4 pcs"}).json()
     assert r["lines"][0]["shop_id"] == veg["id"] and not r["lines"][0]["flagged"]
-    assert r["lines"][0]["name_bn"] == "অজানা জিনিস"
+    assert r["lines"][0]["name_bn"] is None
 
     # chef sees only their own lists
     mine = client.get("/bazaar/requisitions", headers=chef).json()

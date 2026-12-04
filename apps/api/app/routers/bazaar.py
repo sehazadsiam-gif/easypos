@@ -102,8 +102,8 @@ def _settings(db, tid) -> BazaarSetting:
     return st
 
 def _fill_bangla(lines: List[dict], routes: dict, translate: bool = True):
-    """Every line must carry a Bangla name: owner's earlier choice, dictionary, then Gemini.
-    Lines still without one are flagged so the owner types it."""
+    """Bangla name where we can get one: owner's earlier choice, dictionary, then Gemini.
+    Optional: a line without one goes to the shop under the name the chef typed."""
     for ln in lines:
         if ln.get("name_bn") and has_bangla(ln["name_bn"]):
             continue
@@ -114,12 +114,6 @@ def _fill_bangla(lines: List[dict], routes: dict, translate: bool = True):
     for ln in lines:
         if not ln.get("name_bn"):
             ln["name_bn"] = found.get(ln["name"].strip())
-        if not ln.get("name_bn"):
-            ln["flagged"] = True
-            reasons = [r for r in (ln.get("flag_reason") or "").split("; ") if r]
-            if "Bangla name needed" not in reasons:
-                reasons.append("Bangla name needed")
-            ln["flag_reason"] = "; ".join(reasons)
     return lines
 
 def _to_bangla(text: Optional[str]) -> Optional[str]:
@@ -443,9 +437,6 @@ def approve_requisition(rid: int, u=Depends(auth), db=Depends(get_db)):
     missing = [ln.name for ln in lines if not ln.shop_id]
     if missing:
         raise HTTPException(400, "Pick a shop for: " + ", ".join(missing))
-    no_bn = [ln.name for ln in lines if not has_bangla(ln.name_bn)]
-    if no_bn:
-        raise HTTPException(400, "Type the Bangla name for: " + ", ".join(no_bn))
     # Learn: next time these items go to the same shop automatically
     for ln in lines:
         key = normalize_key(ln.name)

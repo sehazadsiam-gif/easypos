@@ -4,7 +4,6 @@ import { IconAlert, IconCheck, IconClose, IconEdit, IconPlus, IconShoppingBag, I
 const UNITS = ["kg", "g", "ltr", "ml", "pcs", "tray", "dozen", "hali", "packet", "bottle", "can", "box", "bag", "bundle"];
 const WHEN_CHIPS = ["আজ সকালে", "আজ সকাল ১০টার মধ্যে", "আজ বিকেলে", "আগামীকাল সকালে"];
 const bnDigits = (v) => String(v).replace(/[0-9]/g, (d) => "০১২৩৪৫৬৭৮৯"[d]);
-const hasBangla = (t) => /[\u0980-\u09FF]/.test(t || "");
 
 const newUuid = () =>
   (window.crypto && crypto.randomUUID) ? crypto.randomUUID() : `bz-${Date.now()}-${Math.random().toString(16).slice(2)}`;
@@ -190,7 +189,7 @@ function LineEditor({ req, shops, token, api, onChanged, onApproved }) {
   const [rejecting, setRejecting] = useState(false);
   const [reason, setReason] = useState("");
 
-  // editing a row clears the parser's warning; a missing shop or Bangla name still shows
+  // editing a row clears the parser's warning; a missing shop still shows
   const set = (i, k, v) => setLines((ls) => ls.map((l, j) => (j === i ? { ...l, [k]: v, flagged: false, flag_reason: null } : l)));
   const remove = (i) => setLines((ls) => ls.filter((_, j) => j !== i));
   const add = () => setLines((ls) => [...ls, { name: "", name_bn: "", qty: "", unit: "kg", shop_id: null, flagged: true, flag_reason: "New item" }]);
@@ -234,14 +233,14 @@ function LineEditor({ req, shops, token, api, onChanged, onApproved }) {
     finally { setBusy(""); }
   };
 
-  const flaggedCount = lines.filter((l) => l.flagged || !l.shop_id || !hasBangla(l.name_bn)).length;
+  const flaggedCount = lines.filter((l) => l.flagged || !l.shop_id).length;
 
   return (
     <div className="card" style={{ padding: "1.1rem" }}>
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "0.6rem", flexWrap: "wrap", marginBottom: "0.8rem" }}>
         <div>
           <h3 style={{ margin: 0 }}>List #{req.id} <small style={{ color: "var(--ink-muted)", fontWeight: 500 }}>from {req.created_by} · {fmtTime(req.created_at)}</small></h3>
-          <small style={{ color: "var(--ink-muted)" }}>{req.parser === "sorting" ? "⏳ AI is sorting this list… it updates by itself in a few seconds" : req.parser === "ai" ? "Sorted by AI (Gemini)" : "Sorted automatically (basic mode)"} · shops get the Bangla names{flaggedCount ? ` · ${flaggedCount} need a look` : " · all items matched"}</small>
+          <small style={{ color: "var(--ink-muted)" }}>{req.parser === "sorting" ? "⏳ AI is sorting this list… it updates by itself in a few seconds" : req.parser === "ai" ? "Sorted by AI (Gemini)" : "Sorted automatically (basic mode)"} · AI picks each shop from what it sells{flaggedCount ? ` · ${flaggedCount} need a look` : " · all items matched"}</small>
         </div>
       </div>
 
@@ -255,11 +254,11 @@ function LineEditor({ req, shops, token, api, onChanged, onApproved }) {
       <datalist id="bazaar-units">{UNITS.map((u) => <option key={u} value={u} />)}</datalist>
       <div style={{ display: "grid", gap: "0.5rem" }}>
         {lines.map((l, i) => {
-          const warn = l.flagged || !l.shop_id || !hasBangla(l.name_bn);
+          const warn = l.flagged || !l.shop_id;
           return (
             <div key={i} className="bz-line" style={{ padding: "0.45rem", borderRadius: 10, background: warn ? "var(--gold-light)" : "var(--paper-subtle)", border: warn ? "1px solid #f5c26b" : "1px solid transparent" }}>
               <input className="bz-name" value={l.name} onChange={(e) => set(i, "name", e.target.value)} placeholder="Item" title={l.original_text ? `Chef wrote: ${l.original_text}` : ""} />
-              <input className="bz-bn" value={l.name_bn || ""} onChange={(e) => set(i, "name_bn", e.target.value)} placeholder="বাংলা নাম" lang="bn" />
+              <input className="bz-bn" value={l.name_bn || ""} onChange={(e) => set(i, "name_bn", e.target.value)} placeholder="বাংলা নাম (optional)" lang="bn" />
               <input className="bz-qty" value={l.qty} onChange={(e) => set(i, "qty", e.target.value)} type="number" min="0" step="any" inputMode="decimal" placeholder="Qty" />
               <input className="bz-unit" value={l.unit} onChange={(e) => set(i, "unit", e.target.value)} list="bazaar-units" placeholder="Unit" />
               <select className="bz-shop" value={l.shop_id || ""} onChange={(e) => set(i, "shop_id", e.target.value ? Number(e.target.value) : null)}>
@@ -270,7 +269,7 @@ function LineEditor({ req, shops, token, api, onChanged, onApproved }) {
               {warn && (
                 <div className="bz-why" style={{ fontSize: "0.78rem", color: "#92400e", display: "flex", alignItems: "center", gap: "0.3rem", flexWrap: "wrap" }}>
                   <IconAlert size={13} color="#92400e" />
-                  <span>{l.flag_reason || [!l.shop_id && "Pick a shop", !hasBangla(l.name_bn) && "Bangla name needed"].filter(Boolean).join("; ")}{l.original_text ? ` · chef wrote "${l.original_text}"` : ""}</span>
+                  <span>{l.flag_reason || [!l.shop_id && "Pick a shop"].filter(Boolean).join("; ")}{l.original_text ? ` · chef wrote "${l.original_text}"` : ""}</span>
                 </div>
               )}
             </div>
@@ -336,7 +335,7 @@ function SendPanel({ req, token, api, onSentChange }) {
     <div className="card" style={{ padding: "1.1rem" }}>
       <h3 style={{ margin: "0 0 0.25rem" }}>Send list #{req.id} to shops</h3>
       <p style={{ margin: "0 0 1rem", color: "var(--ink-muted)", fontSize: "0.88rem" }}>
-        Tap a green button: your WhatsApp opens with that shop's order already typed in Bangla. Press <b>Send</b> in WhatsApp, then come back here.
+        Tap a green button: your WhatsApp opens with that shop's order already typed (in Bangla where a Bangla name is set). Press <b>Send</b> in WhatsApp, then come back here.
         {left ? ` ${left} shop${left > 1 ? "s" : ""} left.` : " All shops done ✓"}
       </p>
       {copyForMe ? (
@@ -403,7 +402,7 @@ function ShopsTab({ token, api }) {
         <div className="bz-two">
           <input value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} placeholder="Shop name (e.g. Mudi Bazar)" />
           <input value={form.phone} onChange={(e) => setForm({ ...form, phone: e.target.value })} placeholder="WhatsApp number (01XXXXXXXXX)" inputMode="tel" />
-          <input value={form.sells} onChange={(e) => setForm({ ...form, sells: e.target.value })} placeholder="What they sell: rice, dal, oil, sugar, spices" style={{ gridColumn: "1 / -1" }} />
+          <input value={form.sells} onChange={(e) => setForm({ ...form, sells: e.target.value })} placeholder="What they sell, e.g. vegetables, fruits / meat, chicken / rice, dal, oil, spices. The AI uses this to pick the shop" style={{ gridColumn: "1 / -1" }} />
         </div>
         <div style={{ display: "flex", gap: "0.5rem", justifyContent: "flex-end", marginTop: "0.7rem" }}>
           {editId && <button onClick={() => { setForm(empty); setEditId(null); }}>Cancel</button>}
