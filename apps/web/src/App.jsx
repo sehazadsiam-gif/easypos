@@ -1498,13 +1498,13 @@ export default function App() {
     <>
       <header>
         <div style={{ display: "flex", alignItems: "center", gap: "0.85rem", flexWrap: "wrap" }}>
-          {canGoBack && (
+          {canGoBack && !isChef && (
             <button className="btn-back" onClick={goBack} title="Go back to previous screen">
               <IconArrowLeft size={16} />
               <span>Back</span>
             </button>
           )}
-          <div className="brand-badge" onClick={home} style={{ cursor: "pointer", display: "flex", alignItems: "center", gap: "0.65rem" }} title="Return to Dashboard">
+          <div className="brand-badge" onClick={!isChef ? home : undefined} style={{ cursor: isChef ? "default" : "pointer", display: "flex", alignItems: "center", gap: "0.65rem" }} title={isChef ? "Bazaar Portal" : "Return to Dashboard"}>
             <CrownLogo size={36} />
             <div style={{ display: "flex", flexDirection: "column", lineHeight: 1 }}>
               <span style={{ fontSize: "1.25rem", fontWeight: 900, letterSpacing: "-0.035em", background: "linear-gradient(135deg, #1e1b4b 0%, #4338ca 55%, #d97706 100%)", WebkitBackgroundClip: "text", WebkitTextFillColor: "transparent" }}>
@@ -1523,13 +1523,13 @@ export default function App() {
             <span className="live-dot" style={{ background: isOnline ? "var(--emerald)" : "var(--rose)" }}></span>
             {isOnline ? "Online" : "Offline Outbox"}
           </span>
-          {outboxCount > 0 && (
+          {!isChef && outboxCount > 0 && (
             <button className="secondary" onClick={triggerSync} style={{ padding: "0.25rem 0.75rem", fontSize: "0.8rem", minHeight: "32px", animation: "pulseLive 2s infinite", display: "inline-flex", alignItems: "center", gap: "0.4rem" }}>
               <IconSync size={14} />
               <span>Sync Outbox ({outboxCount})</span>
             </button>
           )}
-          {installPrompt && (
+          {!isChef && installPrompt && (
             <button
               onClick={installPwa}
               style={{
@@ -1557,7 +1557,7 @@ export default function App() {
             <span>Barcode Catalog</span>
           </button>
           )}
-          {(me.role === "owner" || me.role === "manager") && (
+          {me.role === "owner" && (
             <button className="secondary" onClick={() => setView({ name: "bazaar" })} style={{ padding: "0.25rem 0.75rem", fontSize: "0.8rem", minHeight: "32px", background: bazaarPending ? "#fff7ed" : "var(--brand-light)", color: bazaarPending ? "#c2410c" : "var(--brand-primary)", border: `1.5px solid ${bazaarPending ? "#fb923c" : "var(--brand-primary)"}`, display: "inline-flex", alignItems: "center", gap: "0.4rem" }}>
               <IconShoppingBag size={15} />
               <span>Bazaar{bazaarPending ? ` · ${bazaarPending} to approve` : ""}</span>
@@ -1569,7 +1569,7 @@ export default function App() {
             {isChef ? (
               <span style={{ color: "var(--brand-primary)", fontWeight: 700, display: "inline-flex", alignItems: "center", gap: "0.4rem" }}>
                 <IconShoppingBag size={15} />
-                <span>Chef · Bazaar</span>
+                <span>Chef / Barista · Bazaar Only</span>
               </span>
             ) : me.role === "manager" ? (
               <span style={{ color: "var(--brand-primary)", fontWeight: 700, display: "inline-flex", alignItems: "center", gap: "0.4rem" }}>
@@ -1788,7 +1788,7 @@ export default function App() {
           </div>
         ))}
 
-        {view.name === "layout" && (
+        {!isChef && view.name === "layout" && (
           <div>
             <div className="row" style={{ marginBottom: "1rem", justifyContent: "flex-start", gap: "0.85rem" }}>
               <button className="btn-back" onClick={home}>
@@ -1821,7 +1821,7 @@ export default function App() {
           </div>
         )}
 
-        {view.name === "order" && (
+        {!isChef && view.name === "order" && (
           <OrderView
             channel={view.channel}
             slot={view.slot}
@@ -1833,7 +1833,7 @@ export default function App() {
           />
         )}
 
-        {view.name === "pay" && (
+        {!isChef && view.name === "pay" && (
           <Pay
             order={view.order}
             token={token}
@@ -1842,9 +1842,9 @@ export default function App() {
           />
         )}
 
-        {view.name === "inventory" && <InventorySuite token={token} api={api} userRole={me.role} onBack={home} />}
-        {view.name === "table_editor" && <TableLayoutEditor token={token} onBack={home} />}
-        {view.name === "barcode_catalog" && <BarcodeCatalogView token={token} onBack={home} />}
+        {!isChef && view.name === "inventory" && <InventorySuite token={token} api={api} userRole={me.role} onBack={home} />}
+        {!isChef && view.name === "table_editor" && <TableLayoutEditor token={token} onBack={home} />}
+        {!isChef && view.name === "barcode_catalog" && <BarcodeCatalogView token={token} onBack={home} />}
       </main>
     </>
   );

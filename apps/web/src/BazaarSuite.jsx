@@ -48,7 +48,7 @@ function Banner({ kind = "error", children, onClose }) {
 function LinesByShop({ lines }) {
   const groups = {};
   lines.forEach((l) => {
-    const k = l.shop_name || "⚠ No shop yet";
+    const k = l.shop_name || "No shop yet";
     (groups[k] = groups[k] || []).push(l);
   });
   return (
@@ -113,7 +113,7 @@ export function ChefBazaarView({ token, api, me }) {
       <div style={{ marginBottom: "1.2rem" }}>
         <h2 style={{ margin: "0 0 0.3rem", letterSpacing: "-0.02em" }}>Bazaar list</h2>
         <p style={{ margin: 0, color: "var(--ink-muted)", fontSize: "0.92rem" }}>
-          Type it exactly like you do in WhatsApp. Bangla, English or mixed is fine. The purchase manager checks it before it goes to the shops.
+          Type it exactly like you do in WhatsApp. Bangla, English or mixed is fine. The owner approves it and sends each list to the designated shops.
         </p>
       </div>
 

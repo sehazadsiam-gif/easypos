@@ -109,7 +109,8 @@ def seed():
             owner = User(tenant_id=t.id, branch_id=b.id, emp_id="1001", name="Owner", role="owner", pw=hp("258000"), pin="1234")
             manager = User(tenant_id=t.id, branch_id=b.id, emp_id="1002", name="Manager", role="manager", pw=hp("456456"), pin="9999")
             cashier = User(tenant_id=t.id, branch_id=b.id, emp_id="1003", name="Cashier", role="cashier", pw=hp("admin123"), pin=None)
-            db.add_all([owner, manager, cashier])
+            chef = User(tenant_id=t.id, branch_id=b.id, emp_id="1004", name="Chef / Barista", role="chef", pw=hp("999999"), pin=None)
+            db.add_all([owner, manager, cashier, chef])
             db.flush()
         else:
             owner.pw = hp("258000")
@@ -121,6 +122,14 @@ def seed():
             else:
                 manager = User(tenant_id=t.id, branch_id=b.id, emp_id="1002", name="Manager", role="manager", pw=hp("456456"), pin="9999")
                 db.add(manager)
+            chef = db.query(User).filter(User.tenant_id == t.id, User.emp_id == "1004").first()
+            if chef:
+                chef.name = "Chef / Barista"
+                chef.pw = hp("999999")
+                chef.role = "chef"
+            else:
+                chef = User(tenant_id=t.id, branch_id=b.id, emp_id="1004", name="Chef / Barista", role="chef", pw=hp("999999"), pin=None)
+                db.add(chef)
             db.flush()
 
         # Check if full Crown Coffee menu is already seeded

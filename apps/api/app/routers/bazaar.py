@@ -22,7 +22,7 @@ from app.services.bangla import dict_bn, translate_bn, has_bangla, has_latin, qt
 
 router = APIRouter(prefix="/bazaar", tags=["bazaar"])
 
-APPROVERS = ("owner", "manager")
+APPROVERS = ("owner",)
 DHAKA = timezone(timedelta(hours=6))
 
 
@@ -71,7 +71,7 @@ class ChefIn(BaseModel):
 # ---------- helpers ----------
 def _approver(u):
     if u.get("role") not in APPROVERS:
-        raise HTTPException(403, "Only the owner or a manager can do this")
+        raise HTTPException(403, "Only the owner can approve and send bazaar lists")
     return u
 
 def _shops(db, tid, active_only=True):

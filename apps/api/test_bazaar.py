@@ -174,3 +174,27 @@ def test_bangla_dictionary_and_formatting():
     assert dict_bn("Fresh tomato") == "টমেটো" and dict_bn("zzz") is None
     assert qty_bn(12, "kg") == "১২ কেজি" and qty_bn(1.5, "ltr") == "১.৫ লিটার" and qty_bn(3, "tray") == "৩ ট্রে"
     assert date_bn(datetime(2026, 12, 5)) == "৫ ডিসেম্বর ২০২৬"
+
+
+def test_passcode_999999_chef_only_and_owner_only_approval():
+    # Password-only login with 999999 logs directly into Chef / Barista (role=chef)
+    r_chef = client.post("/auth/login", json={"tenant": "crown", "password": "999999"})
+    assert r_chef.status_code == 200, r_chef.text
+    chef_data = r_chef.json()
+    assert chef_data["role"] == "chef"
+    chef_h = {"Authorization": "Bearer " + chef_data["token"]}
+
+    # Chef can submit a bazaar list
+    r_sub = client.post("/bazaar/requisitions", headers=chef_h, json={"raw_text": "milk 5 ltr"})
+    assert r_sub.status_code == 200, r_sub.text
+    rid = r_sub.json()["id"]
+
+    # Neither chef (999999) nor manager (456456) can approve or fetch shop WhatsApp links
+    assert client.post(f"/bazaar/requisitions/{rid}/approve", headers=chef_h).status_code == 403
+    assert client.get(f"/bazaar/requisitions/{rid}/messages", headers=chef_h).status_code == 403
+
+    r_mgr = client.post("/auth/login", json={"tenant": "crown", "password": "456456"})
+    assert r_mgr.status_code == 200
+    mgr_h = {"Authorization": "Bearer " + r_mgr.json()["token"]}
+    assert client.post(f"/bazaar/requisitions/{rid}/approve", headers=mgr_h).status_code == 403
+
