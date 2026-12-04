@@ -96,25 +96,18 @@ def date_bn(dt) -> str:
     return f"{bn_digits(dt.day)} {MONTH_BN[dt.month - 1]} {bn_digits(dt.year)}"
 
 
-def dict_bn(*names: str) -> Optional[str]:
-    """Look up the built-in dictionary by the item name, then by the chef's own words."""
-    for raw in names:
-        key = re.sub(r"[^a-z ]+", " ", (raw or "").lower())
-        key = re.sub(r"\s+", " ", key).strip()
-        if not key:
-            continue
-        if key in ITEM_BN:
-            return ITEM_BN[key]
-        # longest known phrase inside the name ("fresh tomato" -> টমেটো)
-        for phrase in sorted(ITEM_BN, key=len, reverse=True):
-            if f" {phrase} " in f" {key} ":
-                return ITEM_BN[phrase]
-    return None
+def dict_bn(name: str) -> Optional[str]:
+    """Built-in dictionary, whole name only: "chicken" -> মুরগি, but "chicken breast boneless"
+    is not in the list, so it goes to Gemini (or the owner) instead of losing "boneless"."""
+    key = re.sub(r"[^a-z ]+", " ", (name or "").lower())
+    key = re.sub(r"\s+", " ", key).strip()
+    return ITEM_BN.get(key) if key else None
 
 
 _TRANSLATE_SYSTEM = (
     "Translate each text into natural Bangla (Bengali script) as a Bangladeshi market shopkeeper would say it. "
-    "These are café grocery item names or short delivery notes. Keep brand names readable, "
+    "These are café grocery item names or short delivery notes. Translate the whole text: keep every word and detail "
+    "(brand, size, cut, type), never shorten or summarise. Write brand names in Bangla letters, "
     "use common Bangladeshi words (e.g. Onion = পেঁয়াজ, Chicken = মুরগি, Butter = বাটার), "
     "and write numbers with Bangla digits. Return one translation per input, same order."
 )

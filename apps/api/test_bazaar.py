@@ -148,7 +148,8 @@ def test_gemini_reply_is_used_and_checked(monkeypatch):
     shops = [{"id": 1, "name": "Chicken", "sells": "chicken"}, {"id": 2, "name": "Veg", "sells": "onion"}]
     lines, parser = parse_requisition("murgi 12 kg\npeyaj 5kg\njafran", shops, {})
     assert parser == "ai"
-    assert (lines[0]["name"], lines[0]["qty"], lines[0]["shop_id"], lines[0]["flagged"]) == ("Chicken", 12, 1, False)
+    # the name is the chef's own words, not the AI's English rename
+    assert (lines[0]["name"], lines[0]["qty"], lines[0]["shop_id"], lines[0]["flagged"]) == ("Murgi", 12, 1, False)
     # unknown shop id from the AI is dropped, then the shop hint fills it in; unit is normalised
     assert (lines[1]["shop_id"], lines[1]["unit"]) == (2, "kg")
     assert lines[2]["flagged"] and "No quantity" in lines[2]["flag_reason"]
@@ -171,6 +172,32 @@ def test_bangla_dictionary_and_formatting():
     from app.services.bangla import dict_bn, qty_bn, date_bn
     lines, _ = parse_requisition("murgi 12 kg\npeyaj 5kg\nGreen chili 1 kg\n1.5 ltr milk", [], {})
     assert [l["name_bn"] for l in lines] == ["মুরগি", "পেঁয়াজ", "কাঁচা মরিচ", "দুধ"]
-    assert dict_bn("Fresh tomato") == "টমেটো" and dict_bn("zzz") is None
+    # whole-name matches only: "Fresh tomato" must not lose "fresh"
+    assert dict_bn("Tomato") == "টমেটো" and dict_bn("Fresh tomato") is None and dict_bn("zzz") is None
     assert qty_bn(12, "kg") == "১২ কেজি" and qty_bn(1.5, "ltr") == "১.৫ লিটার" and qty_bn(3, "tray") == "৩ ট্রে"
     assert date_bn(datetime(2026, 12, 5)) == "৫ ডিসেম্বর ২০২৬"
+
+
+def test_ai_cannot_shorten_or_reword_what_was_typed(monkeypatch):
+    from google import genai
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key")
+    reply = {"lines": [
+        {"name": "Chicken breast", "name_bn": "হাড় ছাড়া মুরগির বুকের মাংস", "qty": 5, "unit": "kg", "shop_id": 1,
+         "unsure": False, "reason": "", "original_text": "Chicken breast boneless 5kg"},
+        {"name": "Cheese", "name_bn": "মোজারেলা চিজ", "qty": 2, "unit": "kg", "shop_id": 1,
+         "unsure": False, "reason": "", "original_text": "Mozzarella cheese (Amul) 2 kg"},
+    ]}
+    monkeypatch.setattr(genai, "Client", _FakeGemini(reply=reply))
+    shops = [{"id": 1, "name": "Meat", "sells": ""}]
+    lines, _ = parse_requisition("Chicken breast boneless 5kg\nMozzarella cheese (Amul) 2 kg", shops, {})
+    assert [l["name"] for l in lines] == ["Chicken breast boneless", "Mozzarella cheese (Amul)"]
+    assert lines[0]["name_bn"] == "হাড় ছাড়া মুরগির বুকের মাংস"
+
+
+def test_similar_learned_item_gives_shop_but_not_name():
+    routes = {"chicken breast": {"display_name": "Chicken breast", "shop_id": 7, "unit": "kg", "name_bn": "মুরগির বুকের মাংস"}}
+    lines, _ = parse_requisition("chicken breasts 3 kg", [{"id": 7, "name": "Meat", "sells": ""}], routes)
+    assert lines[0]["name"] == "Chicken breasts" and lines[0]["shop_id"] == 7
+    assert lines[0]["name_bn"] is None  # not the same item, so its Bangla isn't reused
+    lines, _ = parse_requisition("chicken breast 3 kg", [{"id": 7, "name": "Meat", "sells": ""}], routes)
+    assert lines[0]["name_bn"] == "মুরগির বুকের মাংস"

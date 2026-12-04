@@ -84,28 +84,40 @@ def _match_shop_by_hint(name_key: str, shops: List[Dict]) -> Optional[int]:
     return best if best_score >= 0.82 else None
 
 
-def _match_route(name_key: str, routes: Dict[str, Dict]) -> Optional[Dict]:
+def _match_route(name_key: str, routes: Dict[str, Dict]):
+    """Returns (route, exact). A close-but-not-exact match is only trusted for the shop,
+    never for the name, so "chicken breast boneless" is not turned into "chicken breast"."""
     if name_key in routes:
-        return routes[name_key]
+        return routes[name_key], True
     close = difflib.get_close_matches(name_key, list(routes.keys()), n=1, cutoff=0.85)
-    return routes[close[0]] if close else None
+    return (routes[close[0]], False) if close else (None, False)
+
+
+def _split_qty(entry: str):
+    """'chicken breast boneless 5 kg' -> ('chicken breast boneless', 5.0, 'kg'). The words are kept as typed."""
+    qty, unit, name = None, "", entry
+    clean = _TIMES_RE.sub(" ", (entry or "").translate(_BN_DIGITS))
+    m = _QTY_RE.search(clean)
+    if m:
+        qty = float(m.group(1))
+        unit = _UNITS.get((m.group(2) or "").lower(), (m.group(2) or "").lower())
+        name = clean[: m.start()] + " " + clean[m.end():]
+    name = re.sub(r"\s+", " ", name).strip(" -:=,.")
+    return name, qty, unit
+
+
+def _cap(name: str) -> str:
+    return name[:1].upper() + name[1:]
 
 
 def rule_parse(text: str, shops: List[Dict], routes: Dict[str, Dict]) -> List[Dict]:
     lines = []
     for entry in _split_entries(text):
-        qty, unit, name = None, "", entry
-        clean = _TIMES_RE.sub(" ", entry)
-        m = _QTY_RE.search(clean)
-        if m:
-            qty = float(m.group(1))
-            unit = _UNITS.get((m.group(2) or "").lower(), (m.group(2) or "").lower())
-            name = (clean[: m.start()] + " " + clean[m.end():]).strip(" -:=")
-            name = re.sub(r"\s+", " ", name)
+        name, qty, unit = _split_qty(entry)
         if not name:
             continue
         lines.append({
-            "name": name[:1].upper() + name[1:],
+            "name": _cap(name),
             "name_bn": None,
             "qty": qty,
             "unit": unit,
@@ -122,13 +134,13 @@ _SYSTEM = """You sort a café chef's daily bazaar (market purchase) list into cl
 The chef types the way they write in WhatsApp: English, Bangla, or Banglish, with spelling mistakes, missing units, and several items per line. Bangladeshi market words are common: peyaj/piyaj = onion, roshun = garlic, ada = ginger, alu = potato, morich = chili, dim = egg, murgi = chicken, gorur mangsho = beef, chal = rice, dal = lentils, tel = oil, chini = sugar, lobon = salt, dudh = milk, hali = 4 pieces.
 
 For each item:
-- name: the clear English item name, short, capitalised (e.g. "Onion", "Chicken breast"). Keep brand names.
-- name_bn: the same item in Bangla script, the way a Bangladeshi shopkeeper says it (e.g. "পেঁয়াজ", "মুরগির বুকের মাংস", "বাটার").
+- name: the item EXACTLY as the chef typed it, with only the quantity and unit taken out. Do not shorten, rename, translate, correct, or reword it. Keep every word: brand, size, cut, type, colour, "boneless", "fresh", "small" and so on. "chicken breast boneless skinless 5kg" -> "chicken breast boneless skinless". "murgi 12 kg" -> "murgi".
+- name_bn: a complete Bangla translation of that full name, in Bangla script, the way a Bangladeshi shopkeeper would say it. Keep every detail from the name; do not drop words. Write brand names in Bangla letters (e.g. "নিউটেলা"). If the chef typed in Bangla, copy it as typed.
 - qty: the number, or null if the chef gave none.
 - unit: kg, g, ltr, ml, pcs, tray, dozen, hali, packet, bottle, can, box, bag, bundle, or "" if none.
 - shop_id: the id of the shop that sells it, using the known items first, then each shop's description. null if no shop clearly fits.
 - unsure: true if you guessed the item, the quantity or the shop; say why in reason. Otherwise false and reason "".
-- original_text: the chef's words for this item.
+- original_text: the chef's exact words for this item, copied character for character, including the quantity.
 
 Do not invent items, merge different items, or drop any. A line that is only a note (like "urgent" or "before 10am") is not an item."""
 
@@ -210,14 +222,25 @@ def ai_parse(text: str, shops: List[Dict], routes: Dict[str, Dict]) -> Optional[
         return None
 
     valid_ids = {s["id"] for s in shops}
+    raw_key = normalize_key(text)
     out = []
     for ln in data.get("lines", []):
         name = (ln.get("name") or "").strip()
+        ai_name = name
+        original = (ln.get("original_text") or "").strip()
+        # Guard: if the AI's "original_text" really is the chef's words, take the name straight from them,
+        # so the AI can never shorten or reword what was typed.
+        if original and normalize_key(original) and normalize_key(original) in raw_key:
+            typed, _, _ = _split_qty(original)
+            if typed:
+                name = _cap(typed)
         if not name:
             continue
         shop_id = ln.get("shop_id") if ln.get("shop_id") in valid_ids else None
         qty = ln.get("qty")
         name_bn = (ln.get("name_bn") or "").strip()
+        if has_bangla(name):
+            name_bn = name  # typed in Bangla: send exactly that
         out.append({
             "name": name,
             "name_bn": name_bn if has_bangla(name_bn) else None,
@@ -227,6 +250,7 @@ def ai_parse(text: str, shops: List[Dict], routes: Dict[str, Dict]) -> Optional[
             "flagged": bool(ln.get("unsure")),
             "flag_reason": (ln.get("reason") or "").strip() or None,
             "original_text": (ln.get("original_text") or "")[:200],
+            "_hint": ai_name,  # AI's English word: only used to pick a shop, never shown or sent
         })
     return out
 
@@ -240,20 +264,26 @@ def parse_requisition(text: str, shops: List[Dict], routes: Dict[str, Dict]):
 
     for ln in lines:
         key = normalize_key(ln["name"])
-        route = _match_route(key, routes) or _match_route(item_key_from_text(ln.get("original_text") or ""), routes)
+        route, exact = _match_route(key, routes)
+        if not exact:
+            r2, e2 = _match_route(item_key_from_text(ln.get("original_text") or ""), routes)
+            if r2 and (e2 or not route):
+                route, exact = r2, e2
         if route:
-            # Owner-approved mapping beats any guess
+            # Owner-approved shop beats any guess. The chef's words are never replaced.
             ln["shop_id"] = route["shop_id"]
-            if route.get("name_bn"):
-                ln["name_bn"] = route["name_bn"]  # the owner's approved Bangla wins
-            if parser == "rules":
-                ln["name"] = route["display_name"]
+            if exact:
+                if route.get("name_bn") and not has_bangla(ln["name"]):
+                    ln["name_bn"] = route["name_bn"]  # the owner's approved Bangla for this exact item
                 ln["unit"] = ln["unit"] or (route.get("unit") or "")
         elif ln["shop_id"] is None:
             ln["shop_id"] = _match_shop_by_hint(key, shops)
+            if ln["shop_id"] is None and ln.get("_hint"):
+                ln["shop_id"] = _match_shop_by_hint(normalize_key(ln["_hint"]), shops)
+        ln.pop("_hint", None)
 
         if not ln.get("name_bn"):
-            ln["name_bn"] = dict_bn(ln["name"], item_key_from_text(ln.get("original_text") or ""))
+            ln["name_bn"] = ln["name"] if has_bangla(ln["name"]) else dict_bn(ln["name"])
         reasons = [ln["flag_reason"]] if ln.get("flag_reason") else []
         if ln["shop_id"] is None:
             reasons.append("No shop found: pick one")

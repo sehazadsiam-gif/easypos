@@ -105,7 +105,7 @@ def _fill_bangla(lines: List[dict], routes: dict):
         if ln.get("name_bn") and has_bangla(ln["name_bn"]):
             continue
         route = routes.get(normalize_key(ln["name"]))
-        ln["name_bn"] = (route or {}).get("name_bn") or dict_bn(ln["name"], item_key_from_text(ln.get("original_text") or ""))
+        ln["name_bn"] = ln["name"] if has_bangla(ln["name"]) else ((route or {}).get("name_bn") or dict_bn(ln["name"]))
     missing = [ln["name"] for ln in lines if not ln.get("name_bn")]
     found = translate_bn(missing) if missing else {}
     for ln in lines:
