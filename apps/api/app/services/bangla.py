@@ -119,7 +119,7 @@ _TRANSLATE_SCHEMA = {
 }
 
 
-def translate_bn(texts: Iterable[str]) -> Dict[str, str]:
+def translate_bn(texts: Iterable[str], timeout_ms: Optional[int] = None) -> Dict[str, str]:
     """Gemini translation for anything the dictionary doesn't know. Returns {} if unavailable."""
     texts = [t for t in dict.fromkeys(t.strip() for t in texts if t and t.strip())]
     if not texts or not os.getenv("GEMINI_API_KEY"):
@@ -127,7 +127,7 @@ def translate_bn(texts: Iterable[str]) -> Dict[str, str]:
     try:
         from google import genai
         from google.genai import types
-        client = genai.Client(api_key=os.getenv("GEMINI_API_KEY"), http_options=types.HttpOptions(timeout=int(os.getenv("GEMINI_TRANSLATE_TIMEOUT_MS", "20000"))))
+        client = genai.Client(api_key=os.getenv("GEMINI_API_KEY"), http_options=types.HttpOptions(timeout=timeout_ms or int(os.getenv("GEMINI_TRANSLATE_TIMEOUT_MS", "20000"))))
         resp = client.models.generate_content(
             model=os.getenv("GEMINI_MODEL", "gemini-3.8-flash"),
             contents=json.dumps(texts, ensure_ascii=False),

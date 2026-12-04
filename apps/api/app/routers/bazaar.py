@@ -18,12 +18,12 @@ from app.models import (
     BazaarRequisition, BazaarRequisitionLine, BazaarSend, BazaarSetting,
 )
 from app.security import hp, vp
-from app.services.bazaar_parser import parse_requisition, normalize_key, item_key_from_text, ai_available
+from app.services.bazaar_parser import parse_requisition, normalize_key, item_key_from_text, ai_available, LAST_AI_ERROR
 from app.services.bangla import dict_bn, translate_bn, has_bangla, has_latin, qty_bn, date_bn, bn_digits
 
 router = APIRouter(prefix="/bazaar", tags=["bazaar"])
 log = logging.getLogger("easypos.bazaar")
-SORTING_STALE = timedelta(minutes=3)  # a "sorting" list older than this lost its background job (restart)
+SORTING_STALE = timedelta(minutes=6)  # a "sorting" list older than this lost its background job (restart)
 
 APPROVERS = ("owner",)
 DHAKA = timezone(timedelta(hours=6))
@@ -101,7 +101,7 @@ def _settings(db, tid) -> BazaarSetting:
         db.flush()
     return st
 
-def _fill_bangla(lines: List[dict], routes: dict, translate: bool = True):
+def _fill_bangla(lines: List[dict], routes: dict, translate: bool = True, timeout_ms: Optional[int] = None):
     """Bangla name where we can get one: owner's earlier choice, dictionary, then Gemini.
     Optional: a line without one goes to the shop under the name the chef typed."""
     for ln in lines:
@@ -110,7 +110,7 @@ def _fill_bangla(lines: List[dict], routes: dict, translate: bool = True):
         route = routes.get(normalize_key(ln["name"]))
         ln["name_bn"] = ln["name"] if has_bangla(ln["name"]) else ((route or {}).get("name_bn") or dict_bn(ln["name"]))
     missing = [ln["name"] for ln in lines if not ln.get("name_bn")]
-    found = translate_bn(missing) if (missing and translate) else {}
+    found = translate_bn(missing, timeout_ms) if (missing and translate) else {}
     for ln in lines:
         if not ln.get("name_bn"):
             ln["name_bn"] = found.get(ln["name"].strip())
@@ -202,7 +202,7 @@ def _ai_sort(rid: int, tid: int):
         shops = [_shop_dict(s) for s in _shops(db, tid)]
         routes = _routes(db, tid)
         lines, parser = parse_requisition(r.raw_text, shops, routes)
-        _fill_bangla(lines, routes)
+        _fill_bangla(lines, routes, timeout_ms=90_000)  # background: no gateway limit
         db.refresh(r)
         if r.status != "pending" or r.parser != "sorting":
             return  # owner edited, approved or rejected meanwhile: keep their version
@@ -308,6 +308,7 @@ def bazaar_status(u=Depends(auth), db=Depends(get_db)):
         pending = db.query(BazaarRequisition).filter_by(tenant_id=u["tid"], status="pending").count()
     st = db.query(BazaarSetting).filter_by(tenant_id=u["tid"]).first()
     return {"ai_enabled": ai_available(), "pending": pending,
+            "ai_error": LAST_AI_ERROR["message"] if u.get("role") in APPROVERS else None,
             "shops": db.query(BazaarShop).filter_by(tenant_id=u["tid"], active=True).count(),
             "manager_wa": wa_number(st.manager_phone) if st and st.manager_phone else None}
 

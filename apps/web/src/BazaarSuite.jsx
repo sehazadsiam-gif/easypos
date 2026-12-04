@@ -578,6 +578,9 @@ export function BazaarManagerView({ token, api, me, onPendingChange }) {
       </div>
 
       {toast && <Banner kind="ok" onClose={() => setToast("")}>{toast}</Banner>}
+      {status.ai_enabled && status.ai_error && (
+        <Banner>The AI couldn't sort the last list, so basic sorting was used. Reason: <code>{status.ai_error}</code></Banner>
+      )}
       {status.shops === 0 && tab !== "shops" && (
         <Banner>No shops yet. Open the <b>Shops</b> tab and add your shops with their WhatsApp numbers first.</Banner>
       )}

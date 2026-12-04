@@ -169,7 +169,15 @@ _SCHEMA = {
 }
 
 
-AI_TIMEOUT_MS = int(os.getenv("GEMINI_TIMEOUT_MS", "25000"))  # keep well under the 60 s proxy limit
+AI_TIMEOUT_MS = int(os.getenv("GEMINI_TIMEOUT_MS", "120000"))  # runs in the background, so no proxy limit applies
+# Last Gemini problem, shown to the owner on the Bazaar screen so a bad key / quota isn't silent.
+LAST_AI_ERROR: Dict[str, Optional[str]] = {"message": None, "at": None}
+
+
+def note_ai_error(msg: Optional[str]):
+    from datetime import datetime, timezone
+    LAST_AI_ERROR["message"] = (str(msg)[:300] if msg else None)
+    LAST_AI_ERROR["at"] = datetime.now(timezone.utc).isoformat() if msg else None
 
 
 def ai_available() -> bool:
@@ -213,16 +221,20 @@ def ai_parse(text: str, shops: List[Dict], routes: Dict[str, Dict]) -> Optional[
     except errors.APIError as e:
         # 429 = free-tier limit reached; anything else = bad key, bad model name, outage
         log.warning("Bazaar AI (Gemini) error %s: %s", getattr(e, "code", "?"), getattr(e, "message", e))
+        note_ai_error(f"Gemini error {getattr(e, 'code', '?')}: {getattr(e, 'message', e)}")
         return None
     except Exception as e:  # network errors, timeouts
         log.warning("Bazaar AI (Gemini) unreachable: %s", e)
+        note_ai_error(f"Gemini unreachable or too slow: {e}")
         return None
 
     try:
         data = json.loads(raw)
     except json.JSONDecodeError as e:
         log.error("Bazaar AI returned unreadable output: %s", e)
+        note_ai_error("Gemini returned unreadable output")
         return None
+    note_ai_error(None)
 
     valid_ids = {s["id"] for s in shops}
     raw_key = normalize_key(text)
