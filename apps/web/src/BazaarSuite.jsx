@@ -200,7 +200,10 @@ export function ChefBazaarView({ token, api, me }) {
         </button>
       </div>
 
-      <h3 style={{ margin: "1.6rem 0 0.7rem" }}>My recent lists</h3>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", margin: "1.6rem 0 0.7rem" }}>
+        <h3 style={{ margin: 0 }}>My recent lists</h3>
+        <button onClick={load} title="Check for updates now" style={{ minHeight: 32, padding: "0.2rem 0.75rem", fontSize: "0.85rem" }}>⟳ Refresh</button>
+      </div>
       {mine.length === 0 && <p style={{ color: "var(--ink-muted)" }}>No lists yet.</p>}
       <div style={{ display: "grid", gap: "0.6rem" }}>
         {mine.map((r) => {
@@ -661,6 +664,7 @@ export function BazaarManagerView({ token, api, me, onPendingChange }) {
   const [openId, setOpenId] = useState(null);
   const [sendId, setSendId] = useState(null);
   const [toast, setToast] = useState("");
+  const [refreshing, setRefreshing] = useState(false);
 
   const load = useCallback(async () => {
     try {
@@ -694,9 +698,22 @@ export function BazaarManagerView({ token, api, me, onPendingChange }) {
     </button>
   );
 
+  const removeReq = async (r) => {
+    const sent = r.sent_shop_ids && r.sent_shop_ids.length;
+    if (!window.confirm(`Delete list #${r.id} (${r.lines.length} items from ${r.created_by || "chef"})?${sent ? "\nIt was already sent to shops on WhatsApp; deleting won't unsend it." : ""}\nThis can't be undone.`)) return;
+    try {
+      await api(`/bazaar/requisitions/${r.id}`, token, null, "DELETE");
+      setReqs((rs) => rs.filter((x) => x.id !== r.id));
+      setOpenId(null); setSendId(null);
+      setToast(`List #${r.id} deleted.`);
+      load();
+    } catch (e) { setToast(""); window.alert(e.message); }
+  };
+
   const reqRow = (r, onOpen, right) => (
-    <button key={r.id} className="card" onClick={onOpen}
-      style={{ textAlign: "left", padding: "0.8rem 1rem", display: "flex", justifyContent: "space-between", gap: "0.8rem", alignItems: "center", flexWrap: "wrap", width: "100%" }}>
+    <div key={r.id} style={{ display: "flex", gap: "0.4rem", alignItems: "stretch" }}>
+    <button className="card" onClick={onOpen}
+      style={{ textAlign: "left", padding: "0.8rem 1rem", display: "flex", justifyContent: "space-between", gap: "0.8rem", alignItems: "center", flexWrap: "wrap", flex: 1, minWidth: 0 }}>
       <span>
         <b>#{r.id}</b> · {r.created_by} · {fmtTime(r.created_at)}
         <div style={{ fontSize: "0.82rem", color: "var(--ink-muted)", marginTop: 2 }}>
@@ -706,6 +723,9 @@ export function BazaarManagerView({ token, api, me, onPendingChange }) {
       </span>
       {right}
     </button>
+    <button onClick={() => removeReq(r)} title={`Delete list #${r.id}`} aria-label={`Delete list #${r.id}`}
+      style={{ minWidth: 44, padding: "0 0.6rem", color: "#b3261e", borderColor: "var(--line)" }}>🗑</button>
+    </div>
   );
 
   return (
@@ -715,7 +735,11 @@ export function BazaarManagerView({ token, api, me, onPendingChange }) {
           <h2 style={{ margin: "0 0 0.25rem", letterSpacing: "-0.02em" }}>Bazaar approvals</h2>
           <p style={{ margin: 0, color: "var(--ink-muted)", fontSize: "0.9rem" }}>Chef lists arrive here sorted by shop. Check, edit, approve, then send each shop its part on WhatsApp.</p>
         </div>
-        <div style={{ display: "flex", gap: "0.4rem", flexWrap: "wrap" }}>
+        <div className="bz-head-badges" style={{ display: "flex", gap: "0.4rem", flexWrap: "wrap", alignItems: "center" }}>
+        <button onClick={async () => { setRefreshing(true); await load(); setTimeout(() => setRefreshing(false), 400); }} disabled={refreshing}
+          title="Check for new lists now" style={{ minHeight: 32, padding: "0.2rem 0.75rem", fontSize: "0.85rem" }}>
+          {refreshing ? "Refreshing…" : "⟳ Refresh"}
+        </button>
         {status.learning && status.learning.active && (
           <span className="status-badge" title="Every guessed shop is highlighted for you to confirm. Change it in Settings.">🧠 Learning shops · day {status.learning.day}/{status.learning.days} · {status.learning.learned_items} learned</span>
         )}
@@ -733,7 +757,7 @@ export function BazaarManagerView({ token, api, me, onPendingChange }) {
         <Banner>No shops yet. Open the <b>Shops</b> tab and add your shops with their WhatsApp numbers first.</Banner>
       )}
 
-      <div className="nav-tabs">
+      <div className="nav-tabs bz-tabs">
         {tabBtn("pending", "To approve", pending.length)}
         {tabBtn("send", "To send", toSend.length)}
         {tabBtn("history", "History")}

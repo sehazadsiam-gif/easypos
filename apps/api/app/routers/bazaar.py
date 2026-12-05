@@ -599,6 +599,18 @@ def reject_requisition(rid: int, b: RejectIn, u=Depends(auth), db=Depends(get_db
     db.commit()
     return _serialize(db, r)
 
+@router.delete("/requisitions/{rid}")
+def delete_requisition(rid: int, u=Depends(auth), db=Depends(get_db)):
+    """Owner removes a list for good (any status). Shop choices it taught the app are kept."""
+    _approver(u)
+    apply_postgres_rls(db, u["tid"])
+    r = _get_req(db, u["tid"], rid)
+    db.query(BazaarSend).filter_by(tenant_id=u["tid"], requisition_id=r.id).delete()
+    db.query(BazaarRequisitionLine).filter_by(tenant_id=u["tid"], requisition_id=r.id).delete()
+    db.delete(r)
+    db.commit()
+    return {"deleted": rid}
+
 @router.get("/requisitions/{rid}/messages")
 def shop_messages(rid: int, u=Depends(auth), db=Depends(get_db)):
     """One Bangla WhatsApp message per shop, with a wa.me link that opens the approver's own WhatsApp,

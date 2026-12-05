@@ -1391,3 +1391,21 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .bz-two { display: grid; grid-template-columns: 1fr 1fr; gap: 0.5rem; }
 .bz-two > * { min-width: 0; box-sizing: border-box; }
 @media (max-width: 640px) { .bz-two { grid-template-columns: 1fr; } .bz-two > * { grid-column: auto !important; } }
+
+/* Bazaar on phones: tabs wrap onto rows instead of scrolling sideways */
+@media (max-width: 820px) {
+  .nav-tabs.bz-tabs {
+    display: flex;
+    flex-wrap: wrap;
+    overflow: visible;
+    width: auto;
+    max-width: 100%;
+  }
+  .nav-tabs.bz-tabs button {
+    flex: 1 1 auto;
+    white-space: nowrap;
+    padding: 0.35rem 0.6rem;
+  }
+  .bz-head-badges { width: 100%; }
+  .bz-head-badges .status-badge { font-size: 0.72rem; }
+}

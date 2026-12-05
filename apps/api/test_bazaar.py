@@ -326,3 +326,12 @@ def test_push_subscribe_and_key():
     sub = {"endpoint": "https://push.example.invalid/" + uuid.uuid4().hex, "keys": {"p256dh": "x" * 20, "auth": "y" * 10}}
     assert client.post("/bazaar/push/subscribe", headers=owner, json=sub).status_code == 200
     assert client.post("/bazaar/push/unsubscribe", headers=owner, json=sub).status_code == 200
+
+
+def test_owner_can_delete_a_list_chef_cannot():
+    owner = _h()
+    r = client.post("/bazaar/requisitions", headers=owner, json={"raw_text": "zzqwxzdel 1 pcs"}).json()
+    chef_tok = client.post("/auth/login", json={"tenant": "crown", "password": "999999"}).json()["token"]
+    assert client.delete(f"/bazaar/requisitions/{r['id']}", headers={"Authorization": "Bearer " + chef_tok}).status_code == 403
+    assert client.delete(f"/bazaar/requisitions/{r['id']}", headers=owner).status_code == 200
+    assert client.get(f"/bazaar/requisitions/{r['id']}", headers=owner).status_code == 404
