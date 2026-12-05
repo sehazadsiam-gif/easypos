@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import { IconAlert, IconCheck, IconClose, IconEdit, IconPlus, IconShoppingBag, IconUser, IconSync } from "./Icons";
 
 const UNITS = ["kg", "g", "ltr", "ml", "pcs", "tray", "dozen", "hali", "packet", "bottle", "can", "box", "bag", "bundle"];
@@ -70,6 +70,50 @@ function LinesByShop({ lines }) {
 /* =========================================================================
    CHEF: type the list like a WhatsApp message and submit
    ========================================================================= */
+/* Speak the list instead of typing: browser speech-to-text, Bangla or English. Each pause adds a new line. */
+function VoiceButton({ onText }) {
+  const SR = typeof window !== "undefined" ? (window.SpeechRecognition || window.webkitSpeechRecognition) : null;
+  const [on, setOn] = useState(false);
+  const [lang, setLang] = useState("bn-BD");
+  const [err, setErr] = useState("");
+  const rec = useRef(null);
+  useEffect(() => () => { try { rec.current && rec.current.stop(); } catch (e) {} }, []);
+  if (!SR) {
+    return <small style={{ color: "var(--ink-muted)" }}>Tip: tap the 🎤 on your phone keyboard to speak the list instead of typing.</small>;
+  }
+  const start = () => {
+    const r = new SR();
+    r.lang = lang; r.continuous = true; r.interimResults = false;
+    r.onresult = (e) => {
+      for (let i = e.resultIndex; i < e.results.length; i++) {
+        if (e.results[i].isFinal) onText(e.results[i][0].transcript.trim());
+      }
+    };
+    r.onerror = (e) => setErr(e.error === "not-allowed" || e.error === "service-not-allowed"
+      ? "Allow the microphone for this site in your browser settings."
+      : e.error === "no-speech" ? "" : `Voice stopped (${e.error}).`);
+    r.onend = () => setOn(false);
+    try { r.start(); rec.current = r; setOn(true); setErr(""); } catch (e) { setErr("Couldn't start the microphone."); }
+  };
+  const stop = () => { try { rec.current && rec.current.stop(); } catch (e) {} setOn(false); };
+  return (
+    <div style={{ display: "flex", alignItems: "center", gap: "0.5rem", flexWrap: "wrap" }}>
+      <button onClick={on ? stop : start} className={on ? "primary" : ""} style={{ minHeight: 40, fontWeight: 700, background: on ? "#d93025" : undefined, borderColor: on ? "#d93025" : undefined }}>
+        {on ? "⏹ Stop" : "🎤 Speak the list"}
+      </button>
+      {!on && (
+        <select value={lang} onChange={(e) => setLang(e.target.value)} style={{ minHeight: 40 }}>
+          <option value="bn-BD">বাংলা</option>
+          <option value="en-US">English</option>
+        </select>
+      )}
+      <small style={{ color: on ? "#d93025" : "var(--ink-muted)" }}>
+        {on ? "Listening… say one item, pause, then the next." : err || "Say e.g. “পেঁয়াজ পাঁচ কেজি”"}
+      </small>
+    </div>
+  );
+}
+
 export function ChefBazaarView({ token, api, me }) {
   const [text, setText] = useState("");
   const [neededBy, setNeededBy] = useState("");
@@ -138,6 +182,9 @@ export function ChefBazaarView({ token, api, me }) {
           placeholder={"chicken 12 kg\npeyaj 5 kg, roshun 1 kg\ndim 3 tray\nmilk 10 ltr\nbutter 2 kg"}
           style={{ width: "100%", fontSize: "1.05rem", lineHeight: 1.5, padding: "0.8rem", borderRadius: 10, border: "1.5px solid var(--line-strong)", resize: "vertical", fontFamily: "inherit", boxSizing: "border-box" }}
         />
+        <div style={{ marginTop: "0.6rem" }}>
+          <VoiceButton onText={(said) => setText((t) => (t && !t.endsWith("\n") ? t + "\n" : t) + said)} />
+        </div>
         <div style={{ marginTop: "0.8rem" }}>
           <div style={{ fontSize: "0.82rem", fontWeight: 700, color: "var(--ink-muted)", marginBottom: "0.35rem" }}>Needed by (optional)</div>
           <div style={{ display: "flex", gap: "0.4rem", flexWrap: "wrap", marginBottom: "0.5rem" }}>
@@ -428,20 +475,114 @@ function ShopsTab({ token, api }) {
   );
 }
 
+const b64ToBytes = (b64) => {
+  const s = atob((b64 + "=".repeat((4 - (b64.length % 4)) % 4)).replace(/-/g, "+").replace(/_/g, "/"));
+  return Uint8Array.from(s, (c) => c.charCodeAt(0));
+};
+const swReady = () => Promise.race([
+  navigator.serviceWorker.ready,
+  new Promise((_, no) => setTimeout(() => no(new Error("The app's background service isn't running. Reload the page and try again.")), 8000)),
+]);
+
+/* Phone notification when a chef sends a list (Web Push). */
+function PhoneAlerts({ token, api }) {
+  const supported = typeof window !== "undefined" && "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
+  const isIOS = typeof navigator !== "undefined" && /iPhone|iPad|iPod/.test(navigator.userAgent);
+  const [state, setState] = useState(supported ? "checking" : "unsupported");
+  const [err, setErr] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    if (!supported) return;
+    if (Notification.permission === "denied") { setState("blocked"); return; }
+    swReady().then((reg) => reg.pushManager.getSubscription()).then((sub) => setState(sub ? "on" : "off")).catch(() => setState("off"));
+  }, [supported]);
+
+  const turnOn = async () => {
+    setErr(""); setBusy(true);
+    try {
+      const perm = await Notification.requestPermission();
+      if (perm !== "granted") { setState(perm === "denied" ? "blocked" : "off"); return; }
+      const { public_key } = await api("/bazaar/push/key", token);
+      const reg = await swReady();
+      let sub = await reg.pushManager.getSubscription();
+      if (!sub) sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64ToBytes(public_key) });
+      await api("/bazaar/push/subscribe", token, sub.toJSON());
+      setState("on");
+      await api("/bazaar/push/test", token, {}).catch((e) => setErr(e.message));
+    } catch (e) {
+      setErr(e.message || "Couldn't turn on alerts on this device.");
+    } finally { setBusy(false); }
+  };
+  const turnOff = async () => {
+    setErr(""); setBusy(true);
+    try {
+      const reg = await swReady();
+      const sub = await reg.pushManager.getSubscription();
+      if (sub) { await api("/bazaar/push/unsubscribe", token, sub.toJSON()).catch(() => {}); await sub.unsubscribe(); }
+      setState("off");
+    } catch (e) { setErr(e.message); } finally { setBusy(false); }
+  };
+
+  return (
+    <div style={{ marginTop: "1.2rem", paddingTop: "1rem", borderTop: "1px solid var(--line)" }}>
+      <label style={{ display: "block", fontSize: "0.85rem", fontWeight: 700 }}>🔔 Phone alerts for new lists</label>
+      <small style={{ color: "var(--ink-muted)" }}>Get a notification on this phone or computer the moment a chef sends a bazaar list. Turn it on separately on each device you use.</small>
+      {err && <div style={{ marginTop: "0.5rem" }}><Banner onClose={() => setErr("")}>{err}</Banner></div>}
+      <div style={{ display: "flex", alignItems: "center", gap: "0.6rem", marginTop: "0.6rem", flexWrap: "wrap" }}>
+        {state === "on" && <><span className="status-badge online">On for this device</span><button onClick={turnOff} disabled={busy}>Turn off</button><button onClick={() => api("/bazaar/push/test", token, {}).catch((e) => setErr(e.message))} disabled={busy}>Send a test</button></>}
+        {state === "off" && <button className="primary" onClick={turnOn} disabled={busy}>{busy ? "Turning on…" : "Turn on alerts on this device"}</button>}
+        {state === "checking" && <small>Checking…</small>}
+        {state === "blocked" && <small style={{ color: "#b3261e" }}>Notifications are blocked for this site. Allow them in your browser's site settings, then reload.</small>}
+        {state === "unsupported" && <small style={{ color: "var(--ink-muted)" }}>{isIOS ? "On iPhone: open this site in Safari, tap Share → Add to Home Screen, open it from the Home Screen, then turn alerts on here." : "This browser can't show notifications. Use Chrome on Android or a desktop browser."}</small>}
+      </div>
+    </div>
+  );
+}
+
+/* Learning stage: first N days every guessed shop is highlighted for the owner to confirm. */
+function LearningSettings({ form, setForm, learning }) {
+  return (
+    <div style={{ marginTop: "1.2rem", paddingTop: "1rem", borderTop: "1px solid var(--line)" }}>
+      <label style={{ display: "block", fontSize: "0.85rem", fontWeight: 700 }}>🧠 Shop learning stage</label>
+      <small style={{ color: "var(--ink-muted)" }}>
+        For the first days, every shop the AI guesses is highlighted so you confirm it. Each item you approve is remembered and goes to the same shop automatically after that.
+      </small>
+      {learning && (
+        <div style={{ margin: "0.5rem 0", fontSize: "0.9rem" }}>
+          {learning.active ? <>Learning: <b>day {learning.day} of {learning.days}</b></> : <>Learning stage finished — only new or unusual items are highlighted.</>} · <b>{learning.learned_items}</b> items learned
+        </div>
+      )}
+      <div style={{ display: "flex", alignItems: "center", gap: "0.5rem", flexWrap: "wrap" }}>
+        <span style={{ fontSize: "0.88rem" }}>Length (days)</span>
+        <input type="number" min={0} max={365} value={form.learning_days} onChange={(e) => setForm({ ...form, learning_days: e.target.value })} style={{ width: 90 }} />
+        <label style={{ display: "flex", alignItems: "center", gap: "0.35rem", fontSize: "0.88rem" }}>
+          <input type="checkbox" checked={form.restart_learning} onChange={(e) => setForm({ ...form, restart_learning: e.target.checked })} /> Restart from today
+        </label>
+      </div>
+    </div>
+  );
+}
+
 function SettingsTab({ token, api }) {
   const [form, setForm] = useState(null);
+  const [learning, setLearning] = useState(null);
   const [err, setErr] = useState("");
   const [ok, setOk] = useState("");
 
   useEffect(() => {
     api("/bazaar/settings", token)
-      .then((st) => setForm({ manager_phone: st.manager_phone || "", business_name_bn: st.business_name_bn || "" }))
+      .then((st) => { setLearning(st.learning); setForm({ manager_phone: st.manager_phone || "", business_name_bn: st.business_name_bn || "", learning_days: st.learning ? st.learning.days : 30, restart_learning: false }); })
       .catch((e) => setErr(e.message));
   }, [api, token]);
 
   const save = async () => {
     setErr(""); setOk("");
-    try { await api("/bazaar/settings", token, form, "PUT"); setOk("Saved."); } catch (e) { setErr(e.message); }
+    try {
+      const days = parseInt(form.learning_days, 10);
+      const r = await api("/bazaar/settings", token, { ...form, learning_days: Number.isFinite(days) ? days : null }, "PUT");
+      setLearning(r.learning); setForm({ ...form, restart_learning: false }); setOk("Saved.");
+    } catch (e) { setErr(e.message); }
   };
 
   if (!form) return err ? <Banner>{err}</Banner> : null;
@@ -456,9 +597,11 @@ function SettingsTab({ token, api }) {
       <label style={{ display: "block", fontSize: "0.85rem", fontWeight: 700, marginTop: "0.9rem" }}>Business name in Bangla</label>
       <small style={{ color: "var(--ink-muted)" }}>The heading of every shop message.</small>
       <input value={form.business_name_bn} onChange={(e) => setForm({ ...form, business_name_bn: e.target.value })} placeholder="ক্রাউন কফি" lang="bn" style={{ width: "100%", boxSizing: "border-box", marginTop: "0.35rem" }} />
+      <LearningSettings form={form} setForm={setForm} learning={learning} />
       <div style={{ display: "flex", justifyContent: "flex-end", marginTop: "0.9rem" }}>
         <button className="primary" onClick={save}>Save settings</button>
       </div>
+      <PhoneAlerts token={token} api={api} />
     </div>
   );
 }
@@ -572,9 +715,14 @@ export function BazaarManagerView({ token, api, me, onPendingChange }) {
           <h2 style={{ margin: "0 0 0.25rem", letterSpacing: "-0.02em" }}>Bazaar approvals</h2>
           <p style={{ margin: 0, color: "var(--ink-muted)", fontSize: "0.9rem" }}>Chef lists arrive here sorted by shop. Check, edit, approve, then send each shop its part on WhatsApp.</p>
         </div>
+        <div style={{ display: "flex", gap: "0.4rem", flexWrap: "wrap" }}>
+        {status.learning && status.learning.active && (
+          <span className="status-badge" title="Every guessed shop is highlighted for you to confirm. Change it in Settings.">🧠 Learning shops · day {status.learning.day}/{status.learning.days} · {status.learning.learned_items} learned</span>
+        )}
         <span className={`status-badge ${status.ai_enabled ? "online" : "offline"}`} title={status.ai_enabled ? "Sorting with Google Gemini" : "Set GEMINI_API_KEY on the server to turn on the AI"}>
           {status.ai_enabled ? "AI sorting on" : "AI off · basic sorting"}
         </span>
+        </div>
       </div>
 
       {toast && <Banner kind="ok" onClose={() => setToast("")}>{toast}</Banner>}

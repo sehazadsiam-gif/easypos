@@ -6,3 +6,4 @@ pydantic==2.*
 psycopg2-binary==2.9.*
 argon2-cffi==25.1.*
 google-genai>=1.47,<2
+pywebpush>=2,<3

@@ -37,6 +37,8 @@ def _ensure_columns():
         ("print_jobs", "station", "VARCHAR DEFAULT 'kitchen'"),
         ("print_jobs", "status", "VARCHAR DEFAULT 'pending'"),
         ("inventory_batch_lines", "total_cost", "INTEGER DEFAULT 0"),
+        ("bazaar_settings", "learning_started_at", "TIMESTAMP"),
+        ("bazaar_settings", "learning_days", "INTEGER DEFAULT 30"),
     ]
     is_sqlite = str(engine.url).startswith("sqlite")
     for table, col, col_type in migrations:

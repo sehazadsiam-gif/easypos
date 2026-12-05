@@ -382,3 +382,26 @@ class BazaarSetting(Base):
     tenant_id = Column(Integer, unique=True, index=True)
     manager_phone = Column(String, nullable=True)  # purchase manager's WhatsApp: chef alerts + copies
     business_name_bn = Column(String, nullable=True)  # heading of shop messages, e.g. ক্রাউন কফি
+    # Learning stage: for this many days every shop the AI guesses is highlighted for the owner to confirm.
+    learning_started_at = Column(DateTime(timezone=True), nullable=True)  # None = from the first list
+    learning_days = Column(Integer, default=30)
+
+
+class BazaarPushSub(Base):
+    """A phone/browser that asked for a notification when a chef sends a bazaar list."""
+    __tablename__ = "bazaar_push_subs"
+    id = Column(Integer, primary_key=True)
+    tenant_id = Column(Integer, index=True)
+    user_id = Column(Integer, index=True)
+    endpoint = Column(Text, unique=True)
+    p256dh = Column(String)
+    auth = Column(String)
+    created_at = Column(DateTime(timezone=True), default=now)
+
+
+class PushVapidKey(Base):
+    """Server key pair for Web Push, made once on first use (or set VAPID_* env vars)."""
+    __tablename__ = "push_vapid_keys"
+    id = Column(Integer, primary_key=True)
+    public_key = Column(Text)   # base64url, uncompressed P-256 point, for the browser
+    private_key = Column(Text)  # PEM

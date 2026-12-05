@@ -3,6 +3,7 @@ the owner/manager edits and approves, then sends each shop its part on WhatsApp
 (tap-to-send links from the approver's own WhatsApp)."""
 import logging
 import re
+import statistics
 from datetime import timedelta, timezone
 from typing import List, Optional
 from urllib.parse import quote
@@ -15,8 +16,9 @@ from app.database import Session, now
 from app.dependencies import get_db, auth, apply_postgres_rls
 from app.models import (
     Tenant, User, BazaarShop, BazaarItemRoute,
-    BazaarRequisition, BazaarRequisitionLine, BazaarSend, BazaarSetting,
+    BazaarRequisition, BazaarRequisitionLine, BazaarSend, BazaarSetting, BazaarPushSub,
 )
+from app.services.push import notify_tenant, vapid_keys
 from app.security import hp, vp
 from app.services.bazaar_parser import parse_requisition, normalize_key, item_key_from_text, ai_available, LAST_AI_ERROR
 from app.services.bangla import dict_bn, translate_bn, has_bangla, has_latin, qty_bn, date_bn, bn_digits
@@ -58,6 +60,12 @@ class LinesUpdateIn(BaseModel):
 class SettingsIn(BaseModel):
     manager_phone: Optional[str] = Field(default=None, max_length=20)
     business_name_bn: Optional[str] = Field(default=None, max_length=60)
+    learning_days: Optional[int] = Field(default=None, ge=0, le=365)  # None = unchanged
+    restart_learning: bool = False
+
+class PushSubIn(BaseModel):
+    endpoint: str = Field(min_length=10, max_length=2000)
+    keys: dict
 
 class RejectIn(BaseModel):
     reason: str = ""
@@ -203,6 +211,7 @@ def _ai_sort(rid: int, tid: int):
         routes = _routes(db, tid)
         lines, parser = parse_requisition(r.raw_text, shops, routes)
         _fill_bangla(lines, routes, timeout_ms=90_000)  # background: no gateway limit
+        _review_hints(db, tid, lines)
         db.refresh(r)
         if r.status != "pending" or r.parser != "sorting":
             return  # owner edited, approved or rejected meanwhile: keep their version
@@ -220,6 +229,71 @@ def _ai_sort(rid: int, tid: int):
                 db.commit()
         except Exception:
             db.rollback()
+    finally:
+        db.close()
+
+def _learning(db, tid) -> dict:
+    """Learning stage: the first N days (default 30) every shop the AI guesses is highlighted to confirm."""
+    st = db.query(BazaarSetting).filter_by(tenant_id=tid).first()
+    days = 30 if not st or st.learning_days is None else st.learning_days
+    start = st.learning_started_at if st else None
+    if not start:
+        first = db.query(BazaarRequisition).filter_by(tenant_id=tid).order_by(BazaarRequisition.id.asc()).first()
+        start = first.created_at if first else None
+    start = start or now()
+    if start.tzinfo is None:
+        start = start.replace(tzinfo=timezone.utc)
+    day = max(1, (now() - start).days + 1)
+    learned = db.query(BazaarItemRoute).filter_by(tenant_id=tid).count()
+    return {"active": days > 0 and day <= days, "day": min(day, days) if days else day, "days": days, "learned_items": learned}
+
+def _usual_qty(db, tid) -> dict:
+    """(item, unit) -> median quantity over the last 90 days of approved lists (3+ orders only)."""
+    since = now() - timedelta(days=90)
+    rows = (db.query(BazaarRequisitionLine.name, BazaarRequisitionLine.qty, BazaarRequisitionLine.unit)
+            .join(BazaarRequisition, BazaarRequisition.id == BazaarRequisitionLine.requisition_id)
+            .filter(BazaarRequisition.tenant_id == tid, BazaarRequisition.status == "approved",
+                    BazaarRequisition.created_at >= since, BazaarRequisitionLine.qty.isnot(None))
+            .all())
+    seen = {}
+    for name, qty, unit in rows:
+        seen.setdefault((normalize_key(name), unit or ""), []).append(qty)
+    return {k: statistics.median(v) for k, v in seen.items() if len(v) >= 3}
+
+def _add_reason(ln: dict, reason: str):
+    reasons = [r for r in (ln.get("flag_reason") or "").split("; ") if r]
+    if reason not in reasons:
+        reasons.append(reason)
+    ln["flag_reason"], ln["flagged"] = "; ".join(reasons), True
+
+def _review_hints(db, tid, lines: List[dict]):
+    """Highlights for the owner: unusual amounts, and (in the learning stage) shops the AI only guessed."""
+    usual = _usual_qty(db, tid)
+    stage = _learning(db, tid)
+    for ln in lines:
+        m = usual.get((normalize_key(ln["name"]), ln.get("unit") or ""))
+        q = ln.get("qty")
+        if m and q and (q > m * 2.5 or q < m / 2.5):
+            _add_reason(ln, f"Unusual amount: usually about {m:g} {ln.get('unit') or ''}".strip())
+        if stage["active"] and ln.get("shop_id") and ln.get("shop_source") == "guess":
+            _add_reason(ln, f"Check the shop (learning, day {stage['day']} of {stage['days']})")
+    return lines
+
+def _notify_new_list(rid: int, tid: int, sender_id: int):
+    db = Session()
+    try:
+        apply_postgres_rls(db, tid)
+        r = db.query(BazaarRequisition).filter_by(tenant_id=tid, id=rid).first()
+        if not r:
+            return
+        owners = [x.id for x in db.query(User).filter(User.tenant_id == tid, User.role.in_(APPROVERS)).all()
+                  if x.id != sender_id]
+        sender = db.get(User, sender_id)
+        n = db.query(BazaarRequisitionLine).filter_by(tenant_id=tid, requisition_id=rid).count()
+        notify_tenant(db, tid, owners, f"New bazaar list #{rid}",
+                      f"{sender.name if sender else 'Chef'} · {n} item{'s' if n != 1 else ''} · tap to approve", "/")
+    except Exception:
+        log.exception("Bazaar push notification failed")
     finally:
         db.close()
 
@@ -309,6 +383,7 @@ def bazaar_status(u=Depends(auth), db=Depends(get_db)):
     st = db.query(BazaarSetting).filter_by(tenant_id=u["tid"]).first()
     return {"ai_enabled": ai_available(), "pending": pending,
             "ai_error": LAST_AI_ERROR["message"] if u.get("role") in APPROVERS else None,
+            "learning": _learning(db, u["tid"]) if u.get("role") in APPROVERS else None,
             "shops": db.query(BazaarShop).filter_by(tenant_id=u["tid"], active=True).count(),
             "manager_wa": wa_number(st.manager_phone) if st and st.manager_phone else None}
 
@@ -320,7 +395,8 @@ def get_settings(u=Depends(auth), db=Depends(get_db)):
     tenant = db.get(Tenant, u["tid"])
     return {"manager_phone": st.manager_phone if st else "",
             "business_name_bn": (st.business_name_bn if st and st.business_name_bn else "") ,
-            "default_business_name": tenant.name if tenant else ""}
+            "default_business_name": tenant.name if tenant else "",
+            "learning": _learning(db, u["tid"])}
 
 @router.put("/settings")
 def save_settings(b: SettingsIn, u=Depends(auth), db=Depends(get_db)):
@@ -332,8 +408,50 @@ def save_settings(b: SettingsIn, u=Depends(auth), db=Depends(get_db)):
     st = _settings(db, u["tid"])
     st.manager_phone = phone or None
     st.business_name_bn = (b.business_name_bn or "").strip() or None
+    if b.learning_days is not None:
+        st.learning_days = b.learning_days
+    if b.restart_learning:
+        st.learning_started_at = now()
     db.commit()
-    return {"manager_phone": st.manager_phone or "", "business_name_bn": st.business_name_bn or ""}
+    return {"manager_phone": st.manager_phone or "", "business_name_bn": st.business_name_bn or "",
+            "learning": _learning(db, u["tid"])}
+
+# ---------- phone notifications (Web Push) ----------
+@router.get("/push/key")
+def push_key(u=Depends(auth), db=Depends(get_db)):
+    _approver(u)
+    return {"public_key": vapid_keys(db)[0]}
+
+@router.post("/push/subscribe")
+def push_subscribe(b: PushSubIn, u=Depends(auth), db=Depends(get_db)):
+    _approver(u)
+    apply_postgres_rls(db, u["tid"])
+    p256dh, auth_key = (b.keys or {}).get("p256dh"), (b.keys or {}).get("auth")
+    if not p256dh or not auth_key:
+        raise HTTPException(400, "This browser did not give push keys")
+    sub = db.query(BazaarPushSub).filter_by(endpoint=b.endpoint).first()
+    if sub:
+        sub.tenant_id, sub.user_id, sub.p256dh, sub.auth = u["tid"], u["uid"], p256dh, auth_key
+    else:
+        db.add(BazaarPushSub(tenant_id=u["tid"], user_id=u["uid"], endpoint=b.endpoint, p256dh=p256dh, auth=auth_key))
+    db.commit()
+    return {"ok": True}
+
+@router.post("/push/unsubscribe")
+def push_unsubscribe(b: PushSubIn, u=Depends(auth), db=Depends(get_db)):
+    apply_postgres_rls(db, u["tid"])
+    db.query(BazaarPushSub).filter_by(endpoint=b.endpoint, user_id=u["uid"]).delete()
+    db.commit()
+    return {"ok": True}
+
+@router.post("/push/test")
+def push_test(u=Depends(auth), db=Depends(get_db)):
+    _approver(u)
+    apply_postgres_rls(db, u["tid"])
+    sent = notify_tenant(db, u["tid"], [u["uid"]], "Bazaar alerts are on", "You'll get a notification like this when a chef sends a list.")
+    if not sent:
+        raise HTTPException(400, "No phone is subscribed yet, or the push service refused it")
+    return {"sent": sent}
 
 @router.post("/requisitions")
 def submit_requisition(b: RequisitionIn, background: BackgroundTasks, u=Depends(auth), db=Depends(get_db)):
@@ -351,6 +469,7 @@ def submit_requisition(b: RequisitionIn, background: BackgroundTasks, u=Depends(
     use_ai = ai_available()
     lines, parser = parse_requisition(b.raw_text, shops, routes, use_ai=False)
     _fill_bangla(lines, routes, translate=not use_ai)
+    _review_hints(db, u["tid"], lines)
     if use_ai:
         parser = "sorting"
     if not lines:
@@ -371,6 +490,7 @@ def submit_requisition(b: RequisitionIn, background: BackgroundTasks, u=Depends(
     db.commit()
     if use_ai:
         background.add_task(_ai_sort, r.id, u["tid"])
+    background.add_task(_notify_new_list, r.id, u["tid"], u["uid"])
     return _serialize(db, r)
 
 @router.get("/requisitions")

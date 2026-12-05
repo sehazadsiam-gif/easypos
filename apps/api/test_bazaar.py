@@ -273,3 +273,56 @@ def test_busy_main_model_falls_back_to_backup_model(monkeypatch):
     lines, parser = parse_requisition("tomato 2 kg", [{"id": 1, "name": "Veg", "sells": "vegetables"}], {})
     assert parser == "ai" and lines[0]["shop_id"] == 1
     assert used == [bazaar_parser.AI_MODEL, bazaar_parser.FALLBACK_MODELS[0]]
+
+
+def test_bangla_spelling_fixed_without_ai_and_english_kept():
+    lines, _ = parse_requisition("পিয়াজ ৫ কেজি\nরসুম ১ কেজি\nchicken breast boneless skinless 3 kg", [], {}, use_ai=False)
+    assert [l["name_bn"] for l in lines[:2]] == ["পেঁয়াজ", "রসুন"]
+    assert lines[0]["name"] == "Onion" and 'chef wrote "পিয়াজ"' in lines[0]["flag_reason"]
+    assert lines[2]["name"] == "Chicken breast boneless skinless"
+
+
+def test_ai_fixes_bangla_spelling_but_never_english(monkeypatch):
+    from google import genai
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key")
+    reply = {"lines": [
+        {"name": "Onion", "name_bn": "পেঁয়াজ", "qty": 5, "unit": "kg", "shop_id": None, "unsure": False, "reason": "", "original_text": "পিয়াজ ৫ কেজি"},
+        {"name": "Mozzarella", "name_bn": "মোজারেলা চিজ (আমুল)", "qty": 1, "unit": "kg", "shop_id": None, "unsure": False, "reason": "", "original_text": "Mozzarella cheese (Amul) 1 kg"},
+    ]}
+    monkeypatch.setattr(genai, "Client", _FakeGemini(reply=reply))
+    lines, parser = parse_requisition("পিয়াজ ৫ কেজি\nMozzarella cheese (Amul) 1 kg", [], {})
+    assert parser == "ai"
+    assert lines[0]["name"] == "Onion" and lines[0]["name_bn"] == "পেঁয়াজ" and "Spelling fixed" in lines[0]["flag_reason"]
+    assert lines[1]["name"] == "Mozzarella cheese (Amul)"
+
+
+def test_learning_stage_and_unusual_amount():
+    owner = _h()
+    tag = "".join("qwxzvj"[int(c, 16) % 6] for c in uuid.uuid4().hex[:20])
+    shop = client.post("/bazaar/shops", headers=owner, json={"name": f"Sp {tag[:6]}", "phone": "01755555555", "sells": f"spice{tag}"}).json()
+    st = client.get("/bazaar/status", headers=owner).json()["learning"]
+    assert st["days"] == 30 and st["active"] and st["day"] >= 1
+    # learning stage: a guessed shop is highlighted
+    r = client.post("/bazaar/requisitions", headers=owner, json={"raw_text": f"spice{tag} 2 kg"}).json()
+    assert r["lines"][0]["shop_id"] == shop["id"] and "learning" in r["lines"][0]["flag_reason"]
+    # approve the same item 3 times at ~2 kg, then 20 kg is unusual
+    for rid in [r["id"]] + [client.post("/bazaar/requisitions", headers=owner, json={"raw_text": f"spice{tag} 2 kg"}).json()["id"] for _ in range(2)]:
+        assert client.post(f"/bazaar/requisitions/{rid}/approve", headers=owner).status_code == 200
+    r = client.post("/bazaar/requisitions", headers=owner, json={"raw_text": f"spice{tag} 20 kg"}).json()
+    assert "Unusual amount: usually about 2 kg" in r["lines"][0]["flag_reason"]
+    assert "learning" not in r["lines"][0]["flag_reason"]  # learned now, not a guess
+    client.post(f"/bazaar/requisitions/{r['id']}/reject", headers=owner, json={"reason": "test"})
+    # learning can be switched off
+    s = client.put("/bazaar/settings", headers=owner, json={"learning_days": 0}).json()
+    assert s["learning"]["active"] is False
+    client.put("/bazaar/settings", headers=owner, json={"learning_days": 30})
+    client.put(f"/bazaar/shops/{shop['id']}", headers=owner, json={"name": f"Sp {tag[:6]}", "phone": "01755555555", "sells": "", "active": False})
+
+
+def test_push_subscribe_and_key():
+    owner = _h()
+    k = client.get("/bazaar/push/key", headers=owner).json()["public_key"]
+    assert len(k) > 80 and client.get("/bazaar/push/key", headers=owner).json()["public_key"] == k
+    sub = {"endpoint": "https://push.example.invalid/" + uuid.uuid4().hex, "keys": {"p256dh": "x" * 20, "auth": "y" * 10}}
+    assert client.post("/bazaar/push/subscribe", headers=owner, json=sub).status_code == 200
+    assert client.post("/bazaar/push/unsubscribe", headers=owner, json=sub).status_code == 200
