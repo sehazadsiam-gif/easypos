@@ -651,7 +651,7 @@ function OrderView({ channel, slot, token, cfg, onDone, onPay, isOffline }) {
           </p>
         )}
 
-        <div style={{ maxHeight: "320px", overflowY: "auto", paddingRight: "4px" }}>
+        <div className="inner-scroll" style={{ maxHeight: "320px", overflowY: "auto", paddingRight: "4px" }}>
           {cartTotalItems === 0 ? (
             <div style={{ textAlign: "center", padding: "2.5rem 1rem", color: "var(--ink-muted)" }}>
               <div style={{ marginBottom: "0.6rem", display: "flex", justifyContent: "center" }}>

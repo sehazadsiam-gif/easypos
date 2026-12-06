@@ -407,7 +407,7 @@ function CombinedSendPanel({ token, api, onSentChange, refreshKey }) {
               <small style={{ color: "var(--ink-muted)" }}>
                 From {m.sources.map((x) => `#${x.id}${x.created_by ? ` (${x.created_by})` : ""}`).join(" + ")}
               </small>
-              <pre style={{ whiteSpace: "pre-wrap", fontFamily: "inherit", fontSize: "0.82rem", background: "var(--paper-subtle)", borderRadius: 8, padding: "0.55rem", maxHeight: 200, overflow: "auto" }}>{m.text}</pre>
+              <pre className="bz-preview" style={{ whiteSpace: "pre-wrap", fontFamily: "inherit", fontSize: "0.82rem", background: "var(--paper-subtle)", borderRadius: 8, padding: "0.55rem", maxHeight: 200, overflow: "auto" }}>{m.text}</pre>
               <a href={m.wa_url} target="_blank" rel="noopener noreferrer" onClick={() => markSent(m)}
                 style={{ display: "flex", alignItems: "center", justifyContent: "center", gap: "0.45rem", minHeight: 44, borderRadius: 10, background: "#25D366", color: "white", fontWeight: 700, textDecoration: "none" }}>
                 {done ? "✓ Sent · send again" : "Send on WhatsApp"}
@@ -475,7 +475,7 @@ function SendPanel({ req, token, api, onSentChange }) {
               <b>{m.shop_name}</b>
               <small style={{ color: "var(--ink-muted)" }}>{m.item_count} items</small>
             </div>
-            <pre style={{ whiteSpace: "pre-wrap", fontFamily: "inherit", fontSize: "0.82rem", background: "var(--paper-subtle)", borderRadius: 8, padding: "0.55rem", maxHeight: 180, overflow: "auto" }}>{m.text}</pre>
+            <pre className="bz-preview" style={{ whiteSpace: "pre-wrap", fontFamily: "inherit", fontSize: "0.82rem", background: "var(--paper-subtle)", borderRadius: 8, padding: "0.55rem", maxHeight: 180, overflow: "auto" }}>{m.text}</pre>
             <a href={m.wa_url} target="_blank" rel="noopener noreferrer" onClick={() => markSent(m.shop_id)}
               style={{ display: "flex", alignItems: "center", justifyContent: "center", gap: "0.45rem", minHeight: 44, borderRadius: 10, background: "#25D366", color: "white", fontWeight: 700, textDecoration: "none" }}>
               {m.sent_at ? "✓ Sent · send again" : "Send on WhatsApp"}

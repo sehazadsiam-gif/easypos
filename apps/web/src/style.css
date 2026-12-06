@@ -895,11 +895,18 @@ table.data-table tbody tr:last-child td {
 /* ==========================================================================
    Responsive Layouts: Mobile, Tablet, PC & TV (4K)
    ========================================================================== */
-html, body {
-  overflow-x: hidden;
-  max-width: 100%;
+/* Scrolling: only the page (viewport) scrolls. overflow-x on BOTH html and body turned <body> into a
+   second scroll box, which made wheel/touch scrolling stick. Clip sideways overflow on body only:
+   with html left visible it applies to the viewport and body stays a normal block. */
+html {
   -webkit-text-size-adjust: 100%;
-  overscroll-behavior-y: contain;
+  /* no pull-to-refresh: reloading would sign the user out mid-shift */
+  overscroll-behavior-y: none;
+}
+body {
+  max-width: 100%;
+  overflow-x: hidden;
+  overflow-x: clip;
 }
 
 button, a, input, select, textarea {
@@ -1408,4 +1415,53 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
   }
   .bz-head-badges { width: 100%; }
   .bz-head-badges .status-badge { font-size: 0.72rem; }
+}
+
+
+/* ==========================================================================
+   Smooth scrolling on phones and tablets
+   ========================================================================== */
+@media (max-width: 820px) {
+  /* The header wraps to ~3 rows on phones; pinned + blurred it ate a quarter of the screen and
+     repainted on every scroll. Let it scroll away with the page. */
+  header {
+    position: static;
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+    background: #ffffff;
+    animation: none;
+  }
+  /* Tab strips wrap onto rows instead of scrolling sideways (sideways strips fight vertical swipes) */
+  .nav-tabs {
+    flex-wrap: wrap;
+    overflow: visible;
+  }
+  .nav-tabs button {
+    flex: 1 1 auto;
+    flex-shrink: 1;
+  }
+  /* No small scroll boxes inside the page that catch the swipe: show message previews in full */
+  .bz-preview {
+    max-height: none !important;
+    overflow: visible !important;
+  }
+  /* Entrance animation moves the whole page; skip it on phones */
+  main {
+    animation: none;
+  }
+}
+
+/* Popups keep the swipe to themselves so the page behind doesn't move */
+.confirm-modal, .modal-scroll {
+  overscroll-behavior: contain;
+}
+/* Small scroll boxes inside a page: on phones they grow to full height so one swipe scrolls the page */
+@media (max-width: 820px) {
+  .inner-scroll {
+    max-height: none !important;
+    overflow: visible !important;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
 }

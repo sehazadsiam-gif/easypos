@@ -1001,7 +1001,7 @@ function BatchScannerView({ batchType, token, api, userRole, onChanged }) {
                 </div>
 
                 {/* Categorized A-Z Items */}
-                <div style={{ maxHeight: "290px", overflowY: "auto", paddingRight: "2px", display: "grid", gap: "0.75rem" }}>
+                <div className="inner-scroll" style={{ maxHeight: "290px", overflowY: "auto", paddingRight: "2px", display: "grid", gap: "0.75rem" }}>
                   {filteredManualGroups.length === 0 ? (
                     <div style={{ fontSize: "0.84rem", color: "var(--ink-muted)", padding: "0.5rem 0" }}>
                       No matching {isSale ? "dishes" : "ingredients"} found.
@@ -1396,7 +1396,7 @@ function BatchScannerView({ batchType, token, api, userRole, onChanged }) {
         {batches.length === 0 ? (
           <p style={{ color: "var(--gray)", fontSize: "0.85rem" }}>No batches yet.</p>
         ) : (
-          <div style={{ display: "grid", gap: "0.5rem", maxHeight: "520px", overflowY: "auto" }}>
+          <div className="inner-scroll" style={{ display: "grid", gap: "0.5rem", maxHeight: "520px", overflowY: "auto" }}>
             {batches.map((b) => (
               <button
                 key={b.id}
@@ -1797,7 +1797,7 @@ function RecipesView({ token, api, userRole }) {
             </button>
           )}
         </div>
-        <div style={{ display: "grid", gap: "0.4rem", maxHeight: "560px", overflowY: "auto" }}>
+        <div className="inner-scroll" style={{ display: "grid", gap: "0.4rem", maxHeight: "560px", overflowY: "auto" }}>
           {recipes.map((r) => (
             <button
               key={r.item_id}
@@ -1936,7 +1936,7 @@ function RecipesView({ token, api, userRole }) {
       {/* MODAL: Wizard to Add Menu Item + Immediately Add Recipe Ingredients */}
       {showAddMenuModal && (
         <div style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,0.5)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 100, padding: "1rem" }}>
-          <div className="card" style={{ maxWidth: 560, width: "100%", maxHeight: "90vh", overflowY: "auto", background: "#fff" }}>
+          <div className="card modal-scroll" style={{ maxWidth: 560, width: "100%", maxHeight: "90vh", overflowY: "auto", background: "#fff" }}>
             <div className="row" style={{ borderBottom: "1px solid var(--line)", paddingBottom: "0.5rem", marginBottom: "1rem" }}>
               <h3 style={{ margin: 0, color: "var(--blue-primary)" }}>
                 {wizardStep === 1 ? "Step 1: Add Menu Item" : `Step 2: Recipe for ${createdMenuItem?.name}`}
@@ -1998,7 +1998,7 @@ function RecipesView({ token, api, userRole }) {
                   </div>
                 </div>
 
-                <div style={{ maxHeight: "250px", overflowY: "auto", border: "1px solid var(--line)", borderRadius: "8px", padding: "0.5rem" }}>
+                <div className="inner-scroll" style={{ maxHeight: "250px", overflowY: "auto", border: "1px solid var(--line)", borderRadius: "8px", padding: "0.5rem" }}>
                   {draftLines.length === 0 ? (
                     <div style={{ textAlign: "center", padding: "1rem", color: "var(--gray)" }}>
                       No ingredients yet. Click <b>"+ New Bazar Item"</b> or <b>"+ Line"</b> to add ingredients.
@@ -2936,7 +2936,7 @@ function InventoryOverviewView({ token, api, userRole }) {
           {lowItems.length === 0 ? (
             <p style={{ color: "var(--gray)" }}>All items are above minimum stock.</p>
           ) : (
-            <div style={{ display: "grid", gap: "0.85rem", maxHeight: "460px", overflowY: "auto" }}>
+            <div className="inner-scroll" style={{ display: "grid", gap: "0.85rem", maxHeight: "460px", overflowY: "auto" }}>
               {Object.entries(groupedLowItems)
                 .sort(([a], [b]) => a.localeCompare(b))
                 .map(([dept, list]) => (
