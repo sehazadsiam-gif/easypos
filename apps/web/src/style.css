@@ -1465,3 +1465,8 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
 }
+
+/* Idle lock screen */
+.lock-screen { min-height: 100vh; min-height: 100dvh; display: flex; align-items: center; justify-content: center; padding: 1.25rem; background: var(--paper); }
+.lock-card { width: 100%; max-width: 340px; background: var(--card-bg); border: 1px solid var(--line); border-radius: 18px; padding: 1.75rem 1.5rem; text-align: center; box-shadow: 0 12px 40px rgba(15, 23, 42, 0.08); }
+.lock-card input { width: 100%; box-sizing: border-box; }

@@ -57,14 +57,59 @@ services:
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
       GEMINI_MODEL: ${GEMINI_MODEL:-gemini-3.8-flash}
       GEMINI_FALLBACK_MODELS: ${GEMINI_FALLBACK_MODELS:-gemini-3.5-flash-lite,gemini-3.1-flash-lite}
+      TOKEN_HOURS: ${TOKEN_HOURS:-72}
+      BACKUP_DIR: /backups
+      BACKUP_TENANT: ${BACKUP_TENANT:-crown}
+    volumes:
+      - backups:/backups
     expose:
       - "8000"
     networks:
       - default
       - coolify
 
+  # Nightly database backup: 21:00 UTC = 03:00 Dhaka. Keeps 14 days in the `backups` volume.
+  # The owner downloads them in the app (Owner home > Data backup) and keeps a copy off this server.
+  backup:
+    image: postgres:16-alpine
+    restart: always
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      PGHOST: db
+      PGUSER: ${POSTGRES_USER:-easypos}
+      PGPASSWORD: ${POSTGRES_PASSWORD:-easypos_secure_pass}
+      PGDATABASE: ${POSTGRES_DB:-easypos}
+      BACKUP_HOUR_UTC: ${BACKUP_HOUR_UTC:-21}
+      BACKUP_KEEP_DAYS: ${BACKUP_KEEP_DAYS:-14}
+    volumes:
+      - backups:/backups
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        cd /backups
+        dump() {
+          f="crown-$$1.dump"
+          if pg_dump -Fc -f ".tmp-$$f" 2> .last_error; then
+            mv ".tmp-$$f" "$$f"; rm -f .last_error; echo "backup ok: $$f"
+          else
+            rm -f ".tmp-$$f"; echo "backup FAILED"; cat .last_error
+          fi
+          find /backups -name 'crown-*.dump' -mtime +$${BACKUP_KEEP_DAYS} -delete
+        }
+        while true; do
+          today=$$(date -u +%F)
+          if [ -f .request ]; then rm -f .request; dump "$$(date -u +%F_%H%M%S)-manual"; fi
+          if [ "$$(date -u +%H)" -ge "$${BACKUP_HOUR_UTC}" ] && [ ! -f "crown-$$today-nightly.dump" ]; then dump "$$today-nightly"; fi
+          sleep 60
+        done
+    networks:
+      - default
+
 volumes:
   pgdata:
+  backups:
 
 networks:
   default:

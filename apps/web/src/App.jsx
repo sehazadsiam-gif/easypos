@@ -22,9 +22,84 @@ const api = async (path, token, body, method) => {
     body: body ? JSON.stringify(body) : undefined,
   });
   const d = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(d.detail || `Request failed (${r.status})`);
+  if (!r.ok) {
+    // A signed-in device whose login was ended (expired, account disabled): sign it out.
+    if (r.status === 401 && token && path !== "/auth/unlock") window.dispatchEvent(new Event("crown-auth-expired"));
+    throw new Error(d.detail || `Request failed (${r.status})`);
+  }
   return d;
 };
+
+// ---- Stay signed in on this device ----
+const SESSION_KEY = "crown_session";
+const ACTIVE_KEY = "crown_last_active";
+const PIN_KEY = "crown_pin_check";
+const lockMinutes = (role) => (role === "owner" || role === "manager" ? 10 : 30);
+
+const tokenClaims = (t) => {
+  try { return JSON.parse(atob(t.split(".")[1].replace(/-/g, "+").replace(/_/g, "/"))); } catch { return {}; }
+};
+const loadSession = () => {
+  try {
+    const s = JSON.parse(localStorage.getItem(SESSION_KEY) || "null");
+    if (!s?.token) return null;
+    if ((tokenClaims(s.token).exp || 0) * 1000 < Date.now()) { localStorage.removeItem(SESSION_KEY); return null; }
+    return s;
+  } catch { return null; }
+};
+const saveSession = (s) => { try { s ? localStorage.setItem(SESSION_KEY, JSON.stringify(s)) : localStorage.removeItem(SESSION_KEY); } catch {} };
+const markActive = () => { try { localStorage.setItem(ACTIVE_KEY, String(Date.now())); } catch {} };
+const idleMs = () => Date.now() - Number(localStorage.getItem(ACTIVE_KEY) || 0);
+
+// So the lock screen still opens when the internet is down: a salted hash of the PIN, never the PIN.
+const pinHash = async (uid, pin) => {
+  if (!window.crypto?.subtle) return "";
+  const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode("crown-lock:" + uid + ":" + pin));
+  return Array.from(new Uint8Array(buf)).map((b) => b.toString(16).padStart(2, "0")).join("");
+};
+const rememberPin = async (token, pin) => {
+  try { const h = await pinHash(tokenClaims(token).uid, pin); if (h) localStorage.setItem(PIN_KEY, h); } catch {}
+};
+
+function LockScreen({ me, onUnlocked, onSwitchUser }) {
+  const [pin, setPin] = useState("");
+  const [err, setErr] = useState("");
+  const [busy, setBusy] = useState(false);
+  const unlock = async (e) => {
+    e.preventDefault();
+    if (!pin) return;
+    setBusy(true); setErr("");
+    try {
+      if (navigator.onLine) {
+        try {
+          const r = await api("/auth/unlock", me.token, { password: pin });
+          await rememberPin(r.token, pin);
+          onUnlocked(r.token);
+          return;
+        } catch (ex) {
+          if (!/Failed to fetch|NetworkError|Load failed/i.test(ex.message)) { setErr(ex.message); setPin(""); return; }
+        }
+      }
+      const saved = localStorage.getItem(PIN_KEY);
+      if (saved && saved === (await pinHash(tokenClaims(me.token).uid, pin))) onUnlocked(null);
+      else { setErr(saved ? "Wrong PIN" : "No internet. Connect to unlock."); setPin(""); }
+    } finally { setBusy(false); }
+  };
+  return (
+    <div className="lock-screen">
+      <form className="lock-card" onSubmit={unlock}>
+        <CrownLogo size={46} />
+        <h2 style={{ margin: "0.75rem 0 0.25rem" }}>Locked</h2>
+        <p style={{ margin: "0 0 1rem", color: "var(--ink-muted)" }}>{me.name} · enter your PIN to continue</p>
+        <input type="password" inputMode="numeric" autoComplete="current-password" autoFocus value={pin}
+          onChange={(e) => setPin(e.target.value)} placeholder="PIN" style={{ textAlign: "center", fontSize: "1.3rem", letterSpacing: "0.3em" }} />
+        {err && <div className="warn" style={{ marginTop: "0.6rem" }}>{err}</div>}
+        <button type="submit" className="primary" disabled={busy || !pin} style={{ width: "100%", marginTop: "0.9rem" }}>{busy ? "Checking…" : "Unlock"}</button>
+        <button type="button" className="secondary" onClick={onSwitchUser} style={{ width: "100%", marginTop: "0.5rem" }}>Switch user</button>
+      </form>
+    </div>
+  );
+}
 
 const tk = (p) => (p != null ? "৳" + (p / 100).toFixed(2) : "Needs Price");
 
@@ -81,7 +156,7 @@ function Login({ onLogin, onInstall, canInstall }) {
         password: f.password
       };
       const res = await api("/auth/login", null, payload);
-      onLogin(res);
+      onLogin(res, f.password);
     } catch (e) {
       setErr(e.message);
     } finally {
@@ -1338,9 +1413,84 @@ function BarcodeCatalogView({ token, onBack }) {
   );
 }
 
+function BackupCard({ token }) {
+  const [st, setSt] = useState(null);
+  const [msg, setMsg] = useState("");
+  const [busy, setBusy] = useState("");
+  const load = () => api("/backups", token).then(setSt).catch((e) => setSt({ hidden: /403/.test(e.message) || /owner|BACKUP_TENANT|main business/i.test(e.message), err: e.message }));
+  useEffect(() => { load(); }, [token]);
+  useEffect(() => {
+    if (!st?.pending) return;
+    const t = setTimeout(load, 15000);
+    return () => clearTimeout(t);
+  }, [st]);
+  if (!st || st.hidden) return null;
+  const size = (b) => (b > 1048576 ? (b / 1048576).toFixed(1) + " MB" : Math.max(1, Math.round(b / 1024)) + " KB");
+  const when = (iso) => new Date(iso).toLocaleString("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+  const now = async () => {
+    setBusy("now"); setMsg("");
+    try { const r = await api("/backups/now", token, {}); setMsg(r.message); load(); } catch (e) { setMsg(e.message); }
+    setBusy("");
+  };
+  const download = async (name) => {
+    setBusy(name); setMsg("");
+    try {
+      const r = await fetch("/api/backups/" + encodeURIComponent(name), { headers: { Authorization: "Bearer " + token } });
+      if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || "Download failed");
+      const url = URL.createObjectURL(await r.blob());
+      const a = document.createElement("a");
+      a.href = url; a.download = name; document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 5000);
+    } catch (e) { setMsg(e.message); }
+    setBusy("");
+  };
+  const files = st.files || [];
+  return (
+    <div className="card" style={{ marginTop: "2rem", padding: "1.1rem 1.25rem" }}>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "0.75rem", flexWrap: "wrap" }}>
+        <div>
+          <h3 style={{ margin: 0, color: "var(--ink)" }}>Data backup</h3>
+          <div style={{ fontSize: "0.85rem", color: "var(--ink-muted)", marginTop: "0.2rem" }}>
+            {st.err ? st.err : !st.enabled ? "Not set up on this server yet." : files.length
+              ? `Every night at 3:00 am · last: ${when(files[0].created_at)} · keeps 14 days`
+              : "Every night at 3:00 am · no backup yet"}
+          </div>
+        </div>
+        {st.enabled && (
+          <button className="secondary" disabled={!!busy || st.pending} onClick={now}>
+            {st.pending ? "Backing up…" : busy === "now" ? "Asking…" : "Back up now"}
+          </button>
+        )}
+      </div>
+      {st.error && <div className="warn" style={{ marginTop: "0.75rem" }}>Last backup failed: {st.error}</div>}
+      {msg && <div style={{ marginTop: "0.6rem", fontSize: "0.85rem", color: "var(--ink-muted)" }}>{msg}</div>}
+      {files.length > 0 && (
+        <div style={{ marginTop: "0.8rem", display: "grid", gap: "0.4rem" }}>
+          {files.slice(0, 5).map((f) => (
+            <div key={f.name} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "0.5rem", fontSize: "0.88rem", borderTop: "1px solid var(--line)", paddingTop: "0.4rem" }}>
+              <span>{when(f.created_at)} · {size(f.size)}{f.name.includes("manual") ? " · manual" : ""}</span>
+              <button className="secondary" disabled={!!busy} onClick={() => download(f.name)} style={{ minHeight: "34px", padding: "0.3rem 0.8rem" }}>
+                {busy === f.name ? "…" : "Download"}
+              </button>
+            </div>
+          ))}
+          <div style={{ fontSize: "0.8rem", color: "var(--ink-muted)", marginTop: "0.2rem" }}>Keep a copy in Google Drive too, so a server problem can never take your data.</div>
+        </div>
+      )}
+    </div>
+  );
+}
+
 export default function App() {
-  const [me, setMe] = useState(null);
-  const [view, setView] = useState({ name: "home" });
+  const [me, setMe] = useState(loadSession);
+  const [locked, setLocked] = useState(() => {
+    const s = loadSession();
+    return !!s && idleMs() > lockMinutes(s.role) * 60000;
+  });
+  const [view, setView] = useState(() => {
+    const s = loadSession();
+    return { name: s?.role === "chef" ? "bazaar_chef" : s?.role === "manager" ? "inventory" : "home" };
+  });
   const [shift, setShift] = useState(null);
   const [open, setOpen] = useState([]);
   const [cfg, setCfg] = useState({ vat: 5, service: 10 });
@@ -1428,7 +1578,50 @@ export default function App() {
     return () => clearInterval(interval);
   }, [token, view.name]);
 
-  const handleLogin = (user) => {
+  // Keep the device signed in: remember the session, renew the token while in use, lock when idle.
+  useEffect(() => { saveSession(me); }, [me]);
+
+  useEffect(() => {
+    const out = () => { saveSession(null); setMe(null); setLocked(false); setView({ name: "home" }); };
+    window.addEventListener("crown-auth-expired", out);
+    return () => window.removeEventListener("crown-auth-expired", out);
+  }, []);
+
+  useEffect(() => {
+    if (!token) return;
+    const renew = () => {
+      if (!navigator.onLine) return;
+      const age = Date.now() / 1000 - (tokenClaims(token).iat || 0);
+      if (age < 3600) return; // renewed in the last hour
+      api("/auth/refresh", token, {}).then((r) => setMe((m) => (m ? { ...m, token: r.token, name: r.name, role: r.role } : m))).catch(() => {});
+    };
+    renew();
+    const t = setInterval(renew, 15 * 60000);
+    return () => clearInterval(t);
+  }, [token]);
+
+  useEffect(() => {
+    if (!me) return;
+    let last = 0;
+    const onUse = () => { if (Date.now() - last > 5000) { last = Date.now(); markActive(); } };
+    const check = () => { if (idleMs() > lockMinutes(me.role) * 60000) setLocked(true); };
+    if (!locked) markActive();
+    const evs = ["pointerdown", "keydown", "touchstart", "wheel"];
+    evs.forEach((e) => window.addEventListener(e, onUse, { passive: true }));
+    const onVis = () => { if (document.visibilityState === "visible") check(); };
+    document.addEventListener("visibilitychange", onVis);
+    const t = setInterval(check, 30000);
+    return () => {
+      evs.forEach((e) => window.removeEventListener(e, onUse));
+      document.removeEventListener("visibilitychange", onVis);
+      clearInterval(t);
+    };
+  }, [me?.token, me?.role, locked]);
+
+  const handleLogin = (user, pin) => {
+    markActive();
+    setLocked(false);
+    if (pin) rememberPin(user.token, pin);
     setMe(user);
     if (user.role === "chef") {
       setView({ name: "bazaar_chef" });
@@ -1440,6 +1633,11 @@ export default function App() {
   };
 
   if (!me) return <Login onLogin={handleLogin} onInstall={installPwa} canInstall={!!installPrompt} />;
+  if (locked) return (
+    <LockScreen me={me}
+      onUnlocked={(tok) => { markActive(); if (tok) setMe((m) => ({ ...m, token: tok })); setLocked(false); }}
+      onSwitchUser={() => { saveSession(null); try { localStorage.removeItem(PIN_KEY); } catch {} setLocked(false); setMe(null); setView({ name: "home" }); }} />
+  );
 
   const isChef = me?.role === "chef";
   const home = () => setView(isChef ? { name: "bazaar_chef" } : me?.role === "manager" ? { name: "inventory" } : { name: "home" });
@@ -1458,6 +1656,8 @@ export default function App() {
 
   const confirmLogout = () => {
     setShowLogoutConfirm(false);
+    saveSession(null);
+    try { localStorage.removeItem(PIN_KEY); } catch {}
     setMe(null);
     setView({ name: "home" });
     setShift(null);
@@ -1759,6 +1959,8 @@ export default function App() {
                 </div>
               </button>
             </div>
+
+            {me.role === "owner" && <BackupCard token={token} />}
 
             {open.length > 0 && (
               <div style={{ marginTop: "2rem" }}>

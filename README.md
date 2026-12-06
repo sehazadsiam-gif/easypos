@@ -34,3 +34,25 @@ Before production: change `JWT_SECRET`, enable HTTPS, set up off-server backups.
 - Every approved item→shop choice is remembered, so the same item goes to the same shop next time.
 - Setup: **Bazaar Approvals → Shops** (name, WhatsApp number, what they sell) and **Chefs** (owner adds chef logins).
 - Env: `GEMINI_API_KEY` (optional, free key from aistudio.google.com, turns on AI sorting), `GEMINI_MODEL` (default `gemini-3.8-flash`). If the free daily limit is used up, lists still go through with basic sorting.
+
+## Staying signed in
+Each device stays signed in (token renewed while in use, `TOKEN_HOURS`, default 72 h without use). After 10 min idle
+(owner/manager) or 30 min (cashier/chef) the screen locks; the same person's PIN unlocks it, even offline.
+"Switch user" or Log Out signs the device out.
+
+## Backups
+The `backup` service dumps the database every night at 21:00 UTC (03:00 Dhaka) into the `backups` volume and keeps 14 days
+(`BACKUP_HOUR_UTC`, `BACKUP_KEEP_DAYS`). The owner of the `BACKUP_TENANT` business (default `crown`) sees **Data backup**
+on the home screen: "Back up now" and Download. Keep downloaded copies off the server (Google Drive).
+
+Restore (overwrites the database; stop the api first):
+```
+docker compose stop api
+docker compose cp crown-2026-12-05-nightly.dump db:/tmp/r.dump
+docker compose exec db pg_restore -U easypos -d easypos --clean --if-exists /tmp/r.dump
+docker compose start api
+```
+
+## Auto-deploy
+`.github/workflows/deploy.yml` runs the tests and the web build on every push to `main`, then calls Coolify's deploy
+webhook. Add repository secrets `COOLIFY_WEBHOOK` and `COOLIFY_TOKEN`; without them it only tests.
