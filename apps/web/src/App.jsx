@@ -1417,7 +1417,10 @@ function BackupCard({ token }) {
   const [st, setSt] = useState(null);
   const [msg, setMsg] = useState("");
   const [busy, setBusy] = useState("");
-  const load = () => api("/backups", token).then(setSt).catch((e) => setSt({ hidden: /403/.test(e.message) || /owner|BACKUP_TENANT|main business/i.test(e.message), err: e.message }));
+  const load = () => api("/backups", token).then((r) => {
+    setSt(r);
+    if (!r.pending) setMsg((m) => (m.startsWith("Backup starts") ? "" : m)); // finished: drop the "starts within a minute" note
+  }).catch((e) => setSt({ hidden: /403/.test(e.message) || /owner|BACKUP_TENANT|main business/i.test(e.message), err: e.message }));
   useEffect(() => { load(); }, [token]);
   useEffect(() => {
     if (!st?.pending) return;
