@@ -335,3 +335,32 @@ def test_owner_can_delete_a_list_chef_cannot():
     assert client.delete(f"/bazaar/requisitions/{r['id']}", headers={"Authorization": "Bearer " + chef_tok}).status_code == 403
     assert client.delete(f"/bazaar/requisitions/{r['id']}", headers=owner).status_code == 200
     assert client.get(f"/bazaar/requisitions/{r['id']}", headers=owner).status_code == 404
+
+
+def test_outbox_merges_kitchen_and_bar_lists_per_shop():
+    owner = _h()
+    tag = "".join("qwxzvj"[int(c, 16) % 6] for c in uuid.uuid4().hex[:20])
+    mudi = client.post("/bazaar/shops", headers=owner, json={"name": f"Mudi {tag[:5]}", "phone": "01766666666", "sells": f"rice{tag}, sugar{tag}"}).json()
+    veg = client.post("/bazaar/shops", headers=owner, json={"name": f"Veg {tag[:5]}", "phone": "01777777777", "sells": f"onion{tag}"}).json()
+    # clear anything approved-but-unsent from other tests out of the way
+    for s in client.get("/bazaar/outbox", headers=owner).json()["shops"]:
+        client.post("/bazaar/outbox/sent", headers=owner, json={"shop_id": s["shop_id"], "requisition_ids": s["requisition_ids"]})
+    a = client.post("/bazaar/requisitions", headers=owner, json={"raw_text": f"rice{tag} 5 kg\nonion{tag} 3 kg", "needed_by": "আজ সকালে"}).json()
+    b = client.post("/bazaar/requisitions", headers=owner, json={"raw_text": f"rice{tag} 2 kg\nsugar{tag} 1 kg", "note": "বার"}).json()
+    for r in (a, b):
+        assert client.post(f"/bazaar/requisitions/{r['id']}/approve", headers=owner).status_code == 200
+    box = {s["shop_id"]: s for s in client.get("/bazaar/outbox", headers=owner).json()["shops"]}
+    m = box[mudi["id"]]
+    assert m["requisition_ids"] == [a["id"], b["id"]] and m["item_count"] == 2
+    rice = [i for i in m["items"] if i["name"].lower().startswith("rice")][0]
+    assert rice["qty"] == 7  # 5 kg + 2 kg in one line
+    assert "– ৭ কেজি" in m["text"] and "কখন লাগবে: আজ সকালে" in m["text"] and "নোট: বার" in m["text"]
+    assert box[veg["id"]]["requisition_ids"] == [a["id"]]
+    # one tap marks the shop sent on both lists; the shop leaves the outbox
+    assert client.post("/bazaar/outbox/sent", headers=owner, json={"shop_id": mudi["id"], "requisition_ids": m["requisition_ids"]}).json()["marked"] == 2
+    left = {s["shop_id"] for s in client.get("/bazaar/outbox", headers=owner).json()["shops"]}
+    assert mudi["id"] not in left and veg["id"] in left
+    assert mudi["id"] in client.get(f"/bazaar/requisitions/{b['id']}", headers=owner).json()["sent_shop_ids"]
+    client.post("/bazaar/outbox/sent", headers=owner, json={"shop_id": veg["id"], "requisition_ids": [a["id"]]})
+    for s in (mudi, veg):
+        client.put(f"/bazaar/shops/{s['id']}", headers=owner, json={"name": s["name"], "phone": s["phone"], "sells": "", "active": False})

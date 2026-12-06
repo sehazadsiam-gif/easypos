@@ -73,6 +73,10 @@ class RejectIn(BaseModel):
 class SentIn(BaseModel):
     shop_id: int
 
+class OutboxSentIn(BaseModel):
+    shop_id: int
+    requisition_ids: List[int] = Field(min_length=1, max_length=200)
+
 class ChefIn(BaseModel):
     name: str = Field(min_length=1, max_length=60)
     emp_id: Optional[str] = Field(default=None, max_length=20)  # auto-assigned when empty
@@ -675,6 +679,99 @@ def shop_messages(rid: int, u=Depends(auth), db=Depends(get_db)):
         manager_copy = {"phone": st.manager_phone, "text": text,
                         "wa_url": f"https://wa.me/{wa_number(st.manager_phone)}?text={quote(text)}"}
     return {"shops": out, "manager_copy": manager_copy}
+
+# ---------- combined sending: one message per shop for every approved list not yet sent ----------
+def _outbox(db, tid):
+    """Groups every approved, not-yet-sent line by shop across all lists (kitchen + bar...),
+    and adds up the same item: chef's onion 5 kg + barista's onion 2 kg -> onion 7 kg."""
+    reqs = (db.query(BazaarRequisition).filter_by(tenant_id=tid, status="approved")
+            .order_by(BazaarRequisition.id.asc()).all())
+    if not reqs:
+        return [], {}
+    ids = [r.id for r in reqs]
+    by_id = {r.id: r for r in reqs}
+    sent = {(s.requisition_id, s.shop_id) for s in db.query(BazaarSend)
+            .filter(BazaarSend.tenant_id == tid, BazaarSend.requisition_id.in_(ids)).all()}
+    lines = (db.query(BazaarRequisitionLine)
+             .filter(BazaarRequisitionLine.tenant_id == tid, BazaarRequisitionLine.requisition_id.in_(ids))
+             .order_by(BazaarRequisitionLine.requisition_id.asc(), BazaarRequisitionLine.sort.asc()).all())
+    shops = {s.id: s for s in _shops(db, tid, active_only=False)}
+    groups = {}
+    for ln in lines:
+        if not ln.shop_id or ln.shop_id not in shops or (ln.requisition_id, ln.shop_id) in sent:
+            continue
+        g = groups.setdefault(ln.shop_id, {"items": {}, "req_ids": []})
+        if ln.requisition_id not in g["req_ids"]:
+            g["req_ids"].append(ln.requisition_id)
+        key = (normalize_key(ln.name_bn or ln.name), ln.unit or "", ln.qty is None)
+        if key in g["items"] and ln.qty is not None:
+            g["items"][key]["qty"] += ln.qty
+        elif key in g["items"]:
+            pass  # same item twice without a quantity: list it once
+        else:
+            g["items"][key] = {"name": ln.name, "name_bn": ln.name_bn, "qty": ln.qty, "unit": ln.unit or ""}
+    return [(shops[sid], g, [by_id[i] for i in g["req_ids"]]) for sid, g in
+            sorted(groups.items(), key=lambda kv: (shops[kv[0]].sort_order or 0, shops[kv[0]].name))], shops
+
+def _outbox_text(business, items, reqs, title_suffix=""):
+    body = [f"*{business} – বাজার{title_suffix}*", f"তারিখ: {date_bn(_local(now()))}", ""]
+    for i, it in enumerate(items, 1):
+        q = qty_bn(it["qty"], it["unit"])
+        body.append(f"{bn_digits(i)}. {it['name_bn'] or it['name']}" + (f" – {q}" if q else ""))
+    needed = list(dict.fromkeys(filter(None, ((r.needed_by_bn or r.needed_by) for r in reqs))))
+    notes = list(dict.fromkeys(filter(None, ((r.note_bn or r.note) for r in reqs))))
+    body.append("")
+    if needed:
+        body.append("কখন লাগবে: " + " / ".join(needed))
+    if notes:
+        body.append("নোট: " + "; ".join(notes))
+    body.append("অনুগ্রহ করে নিশ্চিত করুন। ধন্যবাদ।")
+    return "\n".join(body)
+
+@router.get("/outbox")
+def outbox(u=Depends(auth), db=Depends(get_db)):
+    _approver(u)
+    apply_postgres_rls(db, u["tid"])
+    tenant = db.get(Tenant, u["tid"])
+    st = db.query(BazaarSetting).filter_by(tenant_id=u["tid"]).first()
+    business = (st.business_name_bn if st and st.business_name_bn else None) or (tenant.name if tenant else "")
+    groups, _ = _outbox(db, u["tid"])
+    out = []
+    for shop, g, reqs in groups:
+        items = list(g["items"].values())
+        text = _outbox_text(business, items, reqs)
+        out.append({
+            "shop_id": shop.id, "shop_name": shop.name, "phone": shop.phone,
+            "requisition_ids": g["req_ids"],
+            "sources": [{"id": r.id, "created_by": (db.get(User, r.created_by).name if r.created_by and db.get(User, r.created_by) else None)} for r in reqs],
+            "items": items, "item_count": len(items), "text": text,
+            "wa_url": f"https://wa.me/{wa_number(shop.phone)}?text={quote(text)}",
+        })
+    manager_copy = None
+    if out and st and st.manager_phone:
+        body = [f"*{business} – বাজার (সম্পূর্ণ লিস্ট)*", f"তারিখ: {date_bn(_local(now()))}"]
+        for shop, g, _r in groups:
+            body += ["", f"*{shop.name}*"]
+            for i, it in enumerate(g["items"].values(), 1):
+                q = qty_bn(it["qty"], it["unit"])
+                body.append(f"{bn_digits(i)}. {it['name_bn'] or it['name']}" + (f" – {q}" if q else ""))
+        text = "\n".join(body)
+        manager_copy = {"text": text, "wa_url": f"https://wa.me/{wa_number(st.manager_phone)}?text={quote(text)}"}
+    return {"shops": out, "manager_copy": manager_copy}
+
+@router.post("/outbox/sent")
+def outbox_sent(b: OutboxSentIn, u=Depends(auth), db=Depends(get_db)):
+    """Marks this shop as sent on every list that was in the combined message."""
+    _approver(u)
+    apply_postgres_rls(db, u["tid"])
+    n = 0
+    for rid in set(b.requisition_ids):
+        r = db.query(BazaarRequisition).filter_by(tenant_id=u["tid"], id=rid, status="approved").first()
+        if r and not db.query(BazaarSend).filter_by(tenant_id=u["tid"], requisition_id=rid, shop_id=b.shop_id).first():
+            db.add(BazaarSend(tenant_id=u["tid"], requisition_id=rid, shop_id=b.shop_id, sent_by=u["uid"]))
+            n += 1
+    db.commit()
+    return {"marked": n}
 
 @router.post("/requisitions/{rid}/sent")
 def mark_sent(rid: int, b: SentIn, u=Depends(auth), db=Depends(get_db)):

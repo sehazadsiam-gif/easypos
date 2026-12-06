@@ -352,6 +352,78 @@ function LineEditor({ req, shops, token, api, onChanged, onApproved }) {
   );
 }
 
+/* One message per shop for every approved list not sent yet: kitchen + bar orders to the same
+   shop go out together, and the same item is added up (onion 5 kg + 2 kg -> 7 kg). */
+function CombinedSendPanel({ token, api, onSentChange, refreshKey }) {
+  const [box, setBox] = useState(null);
+  const [sent, setSent] = useState({});
+  const [err, setErr] = useState("");
+  const [copied, setCopied] = useState(null);
+
+  const load = useCallback(() => {
+    api("/bazaar/outbox", token).then((r) => { setBox(r); setSent({}); }).catch((e) => setErr(e.message));
+  }, [api, token]);
+  useEffect(() => { load(); }, [load, refreshKey]);
+
+  const markSent = async (m) => {
+    setSent((x) => ({ ...x, [m.shop_id]: true }));
+    try {
+      await api("/bazaar/outbox/sent", token, { shop_id: m.shop_id, requisition_ids: m.requisition_ids });
+      onSentChange && onSentChange();
+    } catch (e) { setErr(e.message); }
+  };
+  const copy = async (m) => {
+    try { await navigator.clipboard.writeText(m.text); setCopied(m.shop_id); setTimeout(() => setCopied(null), 1500); } catch (e) {}
+  };
+
+  if (err) return <Banner onClose={() => { setErr(""); load(); }}>{err}</Banner>;
+  if (!box) return <p style={{ color: "var(--ink-muted)" }}>Loading…</p>;
+  if (box.shops.length === 0) return <p style={{ color: "var(--ink-muted)" }}>Everything approved has been sent. ✓</p>;
+  const left = box.shops.filter((m) => !sent[m.shop_id]).length;
+
+  return (
+    <div className="card" style={{ padding: "1.1rem" }}>
+      <h3 style={{ margin: "0 0 0.25rem" }}>Send to shops — combined</h3>
+      <p style={{ margin: "0 0 1rem", color: "var(--ink-muted)", fontSize: "0.88rem" }}>
+        All approved lists (kitchen, bar…) are merged: <b>one message per shop</b>, and the same item is added up.
+        Tap the green button, press <b>Send</b> in WhatsApp, come back.
+        {left ? ` ${left} shop${left > 1 ? "s" : ""} left.` : " All shops done ✓"}
+      </p>
+      {box.manager_copy && (
+        <a href={box.manager_copy.wa_url} target="_blank" rel="noopener noreferrer"
+          style={{ display: "inline-flex", alignItems: "center", gap: "0.4rem", marginBottom: "1rem", padding: "0.45rem 0.9rem", borderRadius: 10, border: "1.5px solid #25D366", color: "#128C7E", fontWeight: 700, textDecoration: "none", fontSize: "0.88rem" }}>
+          Send the full combined list to my WhatsApp
+        </a>
+      )}
+      <div style={{ display: "grid", gap: "0.8rem", gridTemplateColumns: "repeat(auto-fill, minmax(min(100%, 260px), 1fr))" }}>
+        {box.shops.map((m) => {
+          const done = sent[m.shop_id];
+          return (
+            <div key={m.shop_id} style={{ border: `1.5px solid ${done ? "var(--emerald-border)" : "var(--line)"}`, borderRadius: 12, padding: "0.8rem", background: done ? "var(--emerald-light)" : "white", minWidth: 0 }}>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", gap: "0.5rem" }}>
+                <b>{m.shop_name}</b>
+                <small style={{ color: "var(--ink-muted)" }}>{m.item_count} items</small>
+              </div>
+              <small style={{ color: "var(--ink-muted)" }}>
+                From {m.sources.map((x) => `#${x.id}${x.created_by ? ` (${x.created_by})` : ""}`).join(" + ")}
+              </small>
+              <pre style={{ whiteSpace: "pre-wrap", fontFamily: "inherit", fontSize: "0.82rem", background: "var(--paper-subtle)", borderRadius: 8, padding: "0.55rem", maxHeight: 200, overflow: "auto" }}>{m.text}</pre>
+              <a href={m.wa_url} target="_blank" rel="noopener noreferrer" onClick={() => markSent(m)}
+                style={{ display: "flex", alignItems: "center", justifyContent: "center", gap: "0.45rem", minHeight: 44, borderRadius: 10, background: "#25D366", color: "white", fontWeight: 700, textDecoration: "none" }}>
+                {done ? "✓ Sent · send again" : "Send on WhatsApp"}
+              </a>
+              <div style={{ display: "flex", justifyContent: "space-between", marginTop: "0.4rem", fontSize: "0.78rem", color: "var(--ink-muted)" }}>
+                <span>{m.phone}</span>
+                <button onClick={() => copy(m)} style={{ minHeight: 0, padding: "0.1rem 0.5rem", fontSize: "0.78rem" }}>{copied === m.shop_id ? "Copied" : "Copy text"}</button>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
 function SendPanel({ req, token, api, onSentChange }) {
   const [msgs, setMsgs] = useState(null);
   const [copyForMe, setCopyForMe] = useState(null);
@@ -778,7 +850,7 @@ export function BazaarManagerView({ token, api, me, onPendingChange }) {
               token={token}
               api={api}
               onChanged={(r) => { replaceReq(r); if (r.status === "rejected") { setOpenId(null); setToast(`List #${r.id} rejected.`); load(); } }}
-              onApproved={(r) => { replaceReq(r); setOpenId(null); setTab("send"); setSendId(r.id); load(); }}
+              onApproved={(r) => { replaceReq(r); setOpenId(null); setTab("send"); setSendId(null); setToast(`List #${r.id} approved. Its items are merged into the shop messages below.`); load(); }}
             />
           </div>
         ) : (
@@ -800,8 +872,15 @@ export function BazaarManagerView({ token, api, me, onPendingChange }) {
           </div>
         ) : (
           <div style={{ display: "grid", gap: "0.5rem" }}>
-            {toSend.length === 0 && <p style={{ color: "var(--ink-muted)" }}>Everything approved has been sent.</p>}
-            {toSend.map((r) => reqRow(r, () => setSendId(r.id), <StatusPill status="pending" extra={`${unsent(r)} shop${unsent(r) > 1 ? "s" : ""} left`} />))}
+            <CombinedSendPanel token={token} api={api} onSentChange={load} />
+            {toSend.length > 0 && (
+              <details style={{ marginTop: "0.6rem" }}>
+                <summary style={{ cursor: "pointer", fontSize: "0.88rem", color: "var(--ink-muted)" }}>Or send one list at a time ({toSend.length})</summary>
+                <div style={{ display: "grid", gap: "0.5rem", marginTop: "0.6rem" }}>
+                  {toSend.map((r) => reqRow(r, () => setSendId(r.id), <StatusPill status="pending" extra={`${unsent(r)} shop${unsent(r) > 1 ? "s" : ""} left`} />))}
+                </div>
+              </details>
+            )}
           </div>
         )
       )}
