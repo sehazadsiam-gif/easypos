@@ -560,7 +560,7 @@ const swReady = () => Promise.race([
 ]);
 
 /* Phone notification when a chef sends a list (Web Push). */
-function PhoneAlerts({ token, api }) {
+export function PhoneAlerts({ token, api, title = "🔔 Phone alerts for new lists", hint = "Get a notification on this phone or computer the moment a chef sends a bazaar list. Turn it on separately on each device you use." }) {
   const supported = typeof window !== "undefined" && "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
   const isIOS = typeof navigator !== "undefined" && /iPhone|iPad|iPod/.test(navigator.userAgent);
   const [state, setState] = useState(supported ? "checking" : "unsupported");
@@ -601,8 +601,8 @@ function PhoneAlerts({ token, api }) {
 
   return (
     <div style={{ marginTop: "1.2rem", paddingTop: "1rem", borderTop: "1px solid var(--line)" }}>
-      <label style={{ display: "block", fontSize: "0.85rem", fontWeight: 700 }}>🔔 Phone alerts for new lists</label>
-      <small style={{ color: "var(--ink-muted)" }}>Get a notification on this phone or computer the moment a chef sends a bazaar list. Turn it on separately on each device you use.</small>
+      <label style={{ display: "block", fontSize: "0.85rem", fontWeight: 700 }}>{title}</label>
+      <small style={{ color: "var(--ink-muted)" }}>{hint}</small>
       {err && <div style={{ marginTop: "0.5rem" }}><Banner onClose={() => setErr("")}>{err}</Banner></div>}
       <div style={{ display: "flex", alignItems: "center", gap: "0.6rem", marginTop: "0.6rem", flexWrap: "wrap" }}>
         {state === "on" && <><span className="status-badge online">On for this device</span><button onClick={turnOff} disabled={busy}>Turn off</button><button onClick={() => api("/bazaar/push/test", token, {}).catch((e) => setErr(e.message))} disabled={busy}>Send a test</button></>}

@@ -4,6 +4,7 @@ import { PrintableBarcodeSheet, BarcodeSvg } from "./BarcodeSheet";
 import { InventorySuite } from "./InventorySuite";
 import { CameraScannerModal } from "./CameraScanner";
 import { ChefBazaarView, BazaarManagerView } from "./BazaarSuite";
+import { CctvView } from "./CctvSuite";
 import {
   IconCrown, IconLocation, IconSync, IconBarcode, IconInventory,
   IconFloorPlan, IconReports, IconDineIn, IconTakeaway, IconDelivery,
@@ -1760,6 +1761,12 @@ export default function App() {
             <span>Barcode Catalog</span>
           </button>
           )}
+          {!isChef && (
+          <button className="secondary" onClick={() => setView({ name: "cctv" })} style={{ padding: "0.25rem 0.75rem", fontSize: "0.8rem", minHeight: "32px", background: "var(--brand-light)", color: "var(--brand-primary)", border: "1.5px solid var(--brand-primary)", display: "inline-flex", alignItems: "center", gap: "0.4rem" }}>
+            <IconCamera size={15} />
+            <span>CCTV</span>
+          </button>
+          )}
           {me.role === "owner" && (
             <button className="secondary" onClick={() => setView({ name: "bazaar" })} style={{ padding: "0.25rem 0.75rem", fontSize: "0.8rem", minHeight: "32px", background: bazaarPending ? "#fff7ed" : "var(--brand-light)", color: bazaarPending ? "#c2410c" : "var(--brand-primary)", border: `1.5px solid ${bazaarPending ? "#fb923c" : "var(--brand-primary)"}`, display: "inline-flex", alignItems: "center", gap: "0.4rem" }}>
               <IconShoppingBag size={15} />
@@ -1871,6 +1878,8 @@ export default function App() {
 
         {isChef && <ChefBazaarView token={token} api={api} me={me} />}
 
+        {!isChef && view.name === "cctv" && <CctvView token={token} api={api} me={me} />}
+
         {!isChef && view.name === "bazaar" && <BazaarManagerView token={token} api={api} me={me} onPendingChange={setBazaarPending} />}
 
         {!isChef && view.name === "home" && (
@@ -1929,6 +1938,16 @@ export default function App() {
                   <span style={{ fontSize: "0.82rem", color: bazaarPending ? "#c2410c" : "var(--ink-muted)", fontWeight: bazaarPending ? 700 : 400 }}>
                     {bazaarPending ? `${bazaarPending} chef list${bazaarPending > 1 ? "s" : ""} waiting` : "Chef lists → shops on WhatsApp"}
                   </span>
+                </div>
+              </button>
+
+              <button className="tile" onClick={() => setView({ name: "cctv" })} style={{ minHeight: "125px" }}>
+                <div style={{ width: "38px", height: "38px", borderRadius: "10px", background: "var(--brand-light)", display: "flex", alignItems: "center", justifyContent: "center", color: "var(--brand-primary)" }}>
+                  <IconCamera size={20} />
+                </div>
+                <div>
+                  <div style={{ fontSize: "1.15rem", fontWeight: 800, color: "var(--brand-primary)" }}>CCTV</div>
+                  <span style={{ fontSize: "0.82rem", color: "var(--ink-muted)" }}>Live tables: free, occupied, needs cleaning</span>
                 </div>
               </button>
 

@@ -1,4 +1,4 @@
-from sqlalchemy import Column, Integer, String, ForeignKey, DateTime, UniqueConstraint, Boolean, Text, Float
+from sqlalchemy import Column, Integer, String, ForeignKey, DateTime, UniqueConstraint, Boolean, Text, Float, LargeBinary
 from app.database import Base, now
 
 class Tenant(Base):
@@ -405,3 +405,65 @@ class PushVapidKey(Base):
     id = Column(Integer, primary_key=True)
     public_key = Column(Text)   # base64url, uncompressed P-256 point, for the browser
     private_key = Column(Text)  # PEM
+
+
+# ---------- CCTV: table tracking from the café cameras ----------
+# A small agent on a café computer reads the cameras, counts people inside each table's outline,
+# and reports the counts here. The server turns counts into table states and visits.
+
+class CctvCamera(Base):
+    __tablename__ = "cctv_cameras"
+    id = Column(Integer, primary_key=True)
+    tenant_id = Column(Integer, index=True)
+    key = Column(String)  # e.g. "cam1": the agent's cameras.json maps it to the camera's stream address
+    name = Column(String)
+    active = Column(Boolean, default=True)
+    sort_order = Column(Integer, default=0)
+    last_seen_at = Column(DateTime(timezone=True), nullable=True)
+    last_error = Column(String, nullable=True)
+    people_now = Column(Integer, default=0)
+    snapshot = Column(LargeBinary, nullable=True)  # latest small JPEG only, overwritten each time
+    snapshot_at = Column(DateTime(timezone=True), nullable=True)
+    __table_args__ = (UniqueConstraint("tenant_id", "key"),)
+
+
+class CctvTable(Base):
+    __tablename__ = "cctv_tables"
+    id = Column(Integer, primary_key=True)
+    tenant_id = Column(Integer, index=True)
+    camera_id = Column(Integer, ForeignKey("cctv_cameras.id"), index=True)
+    label = Column(String)
+    seats = Column(Integer, default=2)
+    polygon_json = Column(Text, default="[]")  # [[x, y], ...] in 0..1 of the camera picture
+    sort_order = Column(Integer, default=0)
+    state = Column(String, default="free")  # free, occupied, dirty
+    state_since = Column(DateTime(timezone=True), default=now)
+    guests = Column(Integer, default=0)
+    empty_since = Column(DateTime(timezone=True), nullable=True)  # occupied table that looks empty, not yet long enough
+    last_alert_at = Column(DateTime(timezone=True), nullable=True)
+    visit_id = Column(Integer, nullable=True)  # the open visit while occupied, then the visit waiting to be cleaned
+
+
+class CctvVisit(Base):
+    __tablename__ = "cctv_visits"
+    id = Column(Integer, primary_key=True)
+    tenant_id = Column(Integer, index=True)
+    table_id = Column(Integer, ForeignKey("cctv_tables.id"), index=True)
+    started_at = Column(DateTime(timezone=True), index=True)
+    ended_at = Column(DateTime(timezone=True), nullable=True)
+    max_guests = Column(Integer, default=0)
+    seated_at_dirty = Column(Boolean, default=False)  # guests sat down before the table was cleaned
+    cleaned_at = Column(DateTime(timezone=True), nullable=True)
+    cleaned_by = Column(Integer, nullable=True)
+
+
+class CctvSetting(Base):
+    __tablename__ = "cctv_settings"
+    id = Column(Integer, primary_key=True)
+    tenant_id = Column(Integer, unique=True, index=True)
+    agent_token_hash = Column(String, nullable=True)  # sha256 of the agent's secret
+    agent_token_hint = Column(String, nullable=True)  # last 4 characters, to recognise it
+    agent_last_seen_at = Column(DateTime(timezone=True), nullable=True)
+    leave_grace_sec = Column(Integer, default=90)   # empty this long = guests have left
+    dirty_alert_min = Column(Integer, default=5)    # alert when a table waits this long to be cleaned
+    long_stay_min = Column(Integer, default=90)     # highlight guests sitting this long

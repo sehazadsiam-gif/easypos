@@ -1,0 +1,10 @@
+{
+  "api_url": "https://crownpointofsale.online/api",
+  "agent_key": "PASTE-THE-KEY-FROM-CCTV-SETUP",
+  "cameras": {
+    "cam1": "rtsp://admin:CAMERA-PASSWORD@192.168.1.64:554/Streaming/Channels/102"
+  },
+  "interval_sec": 1.5,
+  "snapshot_every_sec": 15,
+  "blur_people_in_snapshot": false
+}
