@@ -364,3 +364,13 @@ def test_outbox_merges_kitchen_and_bar_lists_per_shop():
     client.post("/bazaar/outbox/sent", headers=owner, json={"shop_id": veg["id"], "requisition_ids": [a["id"]]})
     for s in (mudi, veg):
         client.put(f"/bazaar/shops/{s['id']}", headers=owner, json={"name": s["name"], "phone": s["phone"], "sells": "", "active": False})
+
+
+def test_shop_message_date_is_tomorrow_dhaka(monkeypatch):
+    from datetime import datetime
+    from app.routers import bazaar as bz
+    # 20:30 UTC on 8 Dec is already 9 Dec 02:30 in Dhaka, so the shop sees 10 Dec
+    monkeypatch.setattr(bz, "now", lambda: datetime(2026, 12, 8, 20, 30))
+    assert bz._delivery_day() == "১০ ডিসেম্বর ২০২৬"
+    monkeypatch.setattr(bz, "now", lambda: datetime(2026, 12, 31, 10, 0))
+    assert bz._delivery_day() == "১ জানুয়ারি ২০২৭"

@@ -151,6 +151,11 @@ def wa_number(phone: str) -> str:
         d = "880" + d
     return d
 
+def _delivery_day(dt=None) -> str:
+    """Date printed on messages to shops: the day after sending (bazaar is bought for tomorrow), Dhaka time."""
+    return date_bn(_local(dt or now()) + timedelta(days=1))
+
+
 def _local(dt):
     if not dt:
         return None
@@ -631,7 +636,7 @@ def shop_messages(rid: int, u=Depends(auth), db=Depends(get_db)):
     lines = (db.query(BazaarRequisitionLine).filter_by(tenant_id=u["tid"], requisition_id=r.id)
              .order_by(BazaarRequisitionLine.sort.asc()).all())
     sent = {s.shop_id: s.sent_at for s in db.query(BazaarSend).filter_by(tenant_id=u["tid"], requisition_id=r.id).all()}
-    day = date_bn(_local(r.approved_at) or _local(r.created_at))
+    day = _delivery_day()
     needed_by = r.needed_by_bn or r.needed_by
     note = r.note_bn or r.note
 
@@ -714,7 +719,7 @@ def _outbox(db, tid):
             sorted(groups.items(), key=lambda kv: (shops[kv[0]].sort_order or 0, shops[kv[0]].name))], shops
 
 def _outbox_text(business, items, reqs, title_suffix=""):
-    body = [f"*{business} – বাজার{title_suffix}*", f"তারিখ: {date_bn(_local(now()))}", ""]
+    body = [f"*{business} – বাজার{title_suffix}*", f"তারিখ: {_delivery_day()}", ""]
     for i, it in enumerate(items, 1):
         q = qty_bn(it["qty"], it["unit"])
         body.append(f"{bn_digits(i)}. {it['name_bn'] or it['name']}" + (f" – {q}" if q else ""))
@@ -749,7 +754,7 @@ def outbox(u=Depends(auth), db=Depends(get_db)):
         })
     manager_copy = None
     if out and st and st.manager_phone:
-        body = [f"*{business} – বাজার (সম্পূর্ণ লিস্ট)*", f"তারিখ: {date_bn(_local(now()))}"]
+        body = [f"*{business} – বাজার (সম্পূর্ণ লিস্ট)*", f"তারিখ: {_delivery_day()}"]
         for shop, g, _r in groups:
             body += ["", f"*{shop.name}*"]
             for i, it in enumerate(g["items"].values(), 1):
