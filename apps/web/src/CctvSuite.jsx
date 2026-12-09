@@ -71,12 +71,18 @@ function useSnapshot(token, camera) {
   const key = camera && camera.has_snapshot ? `${camera.id}@${camera.snapshot_at}` : null;
   useEffect(() => {
     if (!key) { setUrl(null); return; }
-    let live = true, made = null;
+    // A data: URL, not a blob: URL: the site's Content-Security-Policy allows data: images only.
+    let live = true;
     fetch(`/api/cctv/cameras/${camera.id}/snapshot`, { headers: { Authorization: "Bearer " + token } })
       .then((r) => (r.ok ? r.blob() : null))
-      .then((b) => { if (b && live) { made = URL.createObjectURL(b); setUrl(made); } })
+      .then((b) => {
+        if (!b || !live) return;
+        const fr = new FileReader();
+        fr.onload = () => { if (live) setUrl(fr.result); };
+        fr.readAsDataURL(b);
+      })
       .catch(() => {});
-    return () => { live = false; if (made) URL.revokeObjectURL(made); };
+    return () => { live = false; };
   }, [key, token]); // eslint-disable-line react-hooks/exhaustive-deps
   return url;
 }
