@@ -551,3 +551,38 @@ def test_duplicate_batch_lines_deduplicated():
     assert row["current_stock"] == 3000
 
 
+
+
+def test_bulk_price_owner_only_one_password_all_or_nothing():
+    owner_h = get_headers("owner")
+    mgr_h = get_headers("manager")
+    ids = []
+    for n in range(2):
+        r = client.post("/items", json={"name": f"Bulk Drink {uuid.uuid4().hex[:6]}", "category": "Test",
+                                         "barcode": f"MENU-BULK-{uuid.uuid4().hex[:6].upper()}"}, headers=owner_h)
+        assert r.status_code == 200
+        ids.append(r.json()["id"])
+
+    body = {"owner_password": "258000", "prices": [{"item_id": ids[0], "price": 31000}, {"item_id": ids[1], "price": 22000}]}
+    # Manager and wrong password are refused
+    assert client.post("/items/bulk-price", json=body, headers=mgr_h).status_code == 403
+    assert client.post("/items/bulk-price", json={**body, "owner_password": "wrong"}, headers=owner_h).status_code == 403
+
+    # One unknown item -> nothing is saved
+    bad = {**body, "prices": body["prices"] + [{"item_id": 99999999, "price": 100}]}
+    assert client.post("/items/bulk-price", json=bad, headers=owner_h).status_code == 404
+    prices = {i["id"]: i["price"] for i in client.get("/items", headers=owner_h).json()}
+    assert prices[ids[0]] is None and prices[ids[1]] is None
+
+    # Zero price and duplicates refused
+    assert client.post("/items/bulk-price", json={**body, "prices": [{"item_id": ids[0], "price": 0}]}, headers=owner_h).status_code == 400
+    assert client.post("/items/bulk-price", json={**body, "prices": [body["prices"][0], body["prices"][0]]}, headers=owner_h).status_code == 400
+
+    r = client.post("/items/bulk-price", json=body, headers=owner_h)
+    assert r.status_code == 200
+    assert r.json()["updated"] == 2
+    prices = {i["id"]: i["price"] for i in client.get("/items", headers=owner_h).json()}
+    assert prices[ids[0]] == 31000 and prices[ids[1]] == 22000
+
+    # Running it again changes nothing
+    assert client.post("/items/bulk-price", json=body, headers=owner_h).json()["updated"] == 0

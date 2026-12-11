@@ -2,7 +2,8 @@ import uuid
 from fastapi import APIRouter, Depends, HTTPException, Query
 from app.dependencies import get_db, auth, apply_postgres_rls, verify_owner_password
 from app.models import Item, Recipe, RecipeItem, InventoryBatchLine
-from app.schemas import ItemIn, ItemUpdateIn, OwnerActionIn
+from app.schemas import ItemIn, ItemUpdateIn, OwnerActionIn, BulkPriceIn
+from app.security import check_rate_limit, record_failed_attempt, clear_rate_limit
 from app.services.inventory_service import validate_barcode, get_approved_recipe, compute_recipe_cost
 
 router = APIRouter(prefix="/items", tags=["items"])
@@ -99,6 +100,50 @@ def add_item(b: ItemIn, u=Depends(auth), db=Depends(get_db)):
     db.add(i)
     db.commit()
     return {"id": i.id, "name": i.name, "barcode": i.barcode, "price": i.price}
+
+
+@router.post("/bulk-price")
+def bulk_price(b: BulkPriceIn, u=Depends(auth), db=Depends(get_db)):
+    """Set many menu prices at once. The owner password is checked once for the whole list,
+    and either every price is saved or none is."""
+    if u["role"] != "owner":
+        raise HTTPException(403, "Only the owner can change prices in bulk")
+    if not b.prices:
+        raise HTTPException(400, "No prices given")
+    if len(b.prices) > 500:
+        raise HTTPException(400, "Too many prices in one go (max 500)")
+    apply_postgres_rls(db, u["tid"])
+
+    rate_key = f"bulkprice:{u['tid']}:{u['uid']}"
+    if not check_rate_limit(rate_key, max_attempts=5, window_seconds=60):
+        raise HTTPException(429, "Too many wrong passwords. Please wait 1 minute.")
+    try:
+        verify_owner_password(db, u["tid"], b.owner_password)
+    except HTTPException:
+        record_failed_attempt(rate_key)
+        raise
+    clear_rate_limit(rate_key)
+
+    seen = set()
+    updates = []
+    for line in b.prices:
+        if line.item_id in seen:
+            raise HTTPException(400, f"Item {line.item_id} is listed twice")
+        seen.add(line.item_id)
+        if line.price <= 0:
+            raise HTTPException(400, f"Price for item {line.item_id} must be more than 0")
+        it = db.query(Item).filter_by(tenant_id=u["tid"], id=line.item_id).first()
+        if not it:
+            raise HTTPException(404, f"Item {line.item_id} not found")
+        updates.append((it, line.price))
+
+    changed = []
+    for it, price in updates:
+        if it.price != price:
+            changed.append({"id": it.id, "name": it.name, "old_price": it.price, "new_price": price})
+            it.price = price
+    db.commit()
+    return {"updated": len(changed), "unchanged": len(updates) - len(changed), "changes": changed}
 
 
 @router.patch("/{item_id}")

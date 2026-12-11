@@ -1,6 +1,7 @@
 import { useState, useEffect } from "react";
 import { getOutbox, queueOutbox, flushOutbox } from "./outbox";
 import { PrintableBarcodeSheet, BarcodeSvg } from "./BarcodeSheet";
+import BulkPriceImport from "./BulkPriceImport";
 import { InventorySuite } from "./InventorySuite";
 import { CameraScannerModal } from "./CameraScanner";
 import { ChefBazaarView, BazaarManagerView } from "./BazaarSuite";
@@ -1256,6 +1257,9 @@ function BarcodeCatalogView({ token, onBack }) {
   const [ingredients, setIngredients] = useState([]);
   const [loading, setLoading] = useState(true);
   const [selectedBarcode, setSelectedBarcode] = useState(null);
+  const [showBulkPrice, setShowBulkPrice] = useState(false);
+
+  const reloadDishes = () => api("/items", token).then(setDishes).catch(() => {});
 
   useEffect(() => {
     Promise.all([
@@ -1310,12 +1314,19 @@ function BarcodeCatalogView({ token, onBack }) {
           </p>
         </div>
         <div style={{ display: "flex", gap: "0.5rem" }}>
+          <button className="secondary" onClick={() => setShowBulkPrice((v) => !v)}>
+            Bulk Prices
+          </button>
           <button className="primary" onClick={() => window.print()} style={{ display: "inline-flex", alignItems: "center", gap: "0.4rem" }}>
             <IconPrinter size={16} />
             <span>Print Barcode Sheet</span>
           </button>
         </div>
       </div>
+
+      {showBulkPrice && (
+        <BulkPriceImport token={token} api={api} items={dishes} onSaved={reloadDishes} onClose={() => setShowBulkPrice(false)} />
+      )}
 
       <div className="no-print" style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "1rem", flexWrap: "wrap", marginBottom: "1rem" }}>
         <div className="nav-tabs" style={{ margin: 0 }}>

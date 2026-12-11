@@ -23,6 +23,14 @@ class ItemUpdateIn(BaseModel):
     image_url: Optional[str] = None
     owner_password: Optional[str] = None
 
+class BulkPriceLine(BaseModel):
+    item_id: int
+    price: int  # paisa, must be > 0
+
+class BulkPriceIn(BaseModel):
+    owner_password: str
+    prices: List[BulkPriceLine]
+
 class ShiftIn(BaseModel):
     label: str = "Shift 1"
     opening_cash: int = 0
