@@ -15,7 +15,7 @@ DHAKA = timezone(timedelta(hours=6))
 # 12:30 am still counts for the evening before. 4 = 4:00 am.
 DAY_START_HOUR = int(os.getenv("REPORT_DAY_START_HOUR", "4"))
 
-CHANNEL_NAMES = {"dine_in": "Dine In", "takeaway": "Takeaway", "foodpanda": "Foodpanda", "foodi": "Foodi", "pathao": "Pathao"}
+from app.services.pricing import CHANNEL_NAMES
 
 
 def business_day(at: datetime):
@@ -75,8 +75,10 @@ def daily(
         "subtotal": 0,
         "total_vat": 0,
         "total_service": 0,
+        "total_commission": 0,  # delivery apps' cut
+        "net_after_commission": 0,
         "by_channel": {},       # channel -> amount (kept for older screens)
-        "channels": [],         # [{channel, name, orders, total}]
+        "channels": [],         # [{channel, name, orders, total, commission, net}]
         "by_payment": {},       # method -> amount
         "by_shift": {},         # shift label -> amount
         "by_hour": [0] * 24,    # Dhaka hour -> amount
@@ -91,7 +93,7 @@ def daily(
         "mushak_summary": {"sales_excluding_tax": 0, "vat_collected": 0, "total_with_vat": 0},
     }
 
-    ch = defaultdict(lambda: {"orders": 0, "total": 0})
+    ch = defaultdict(lambda: {"orders": 0, "total": 0, "commission": 0})
     shift_labels = {}
     for o in paid:
         out["total"] += o.total or 0
@@ -101,6 +103,8 @@ def daily(
         key = o.channel or "dine_in"
         ch[key]["orders"] += 1
         ch[key]["total"] += o.total or 0
+        ch[key]["commission"] += o.commission or 0
+        out["total_commission"] += o.commission or 0
         if o.shift_id not in shift_labels:
             sh = db.get(Shift, o.shift_id) if o.shift_id else None
             shift_labels[o.shift_id] = sh.label if sh else "Unassigned"
@@ -111,9 +115,11 @@ def daily(
             out["by_hour"][ca.astimezone(DHAKA).hour] += o.total or 0
 
     out["channels"] = sorted(
-        [{"channel": k, "name": CHANNEL_NAMES.get(k, k.replace("_", " ").title()), **v} for k, v in ch.items()],
+        [{"channel": k, "name": CHANNEL_NAMES.get(k, k.replace("_", " ").title()), **v, "net": v["total"] - v["commission"]}
+         for k, v in ch.items()],
         key=lambda c: -c["total"])
     out["by_channel"] = {c["channel"]: c["total"] for c in out["channels"]}
+    out["net_after_commission"] = out["total"] - out["total_commission"]
     if paid:
         out["avg_order"] = round(out["total"] / len(paid))
 

@@ -30,6 +30,7 @@ class BulkPriceLine(BaseModel):
 class BulkPriceIn(BaseModel):
     owner_password: str
     prices: List[BulkPriceLine]
+    channel: Optional[str] = None  # None = menu price; "foodpanda" / "pathao" / "foodi" = that app's price (0 removes it)
 
 class ShiftIn(BaseModel):
     label: str = "Shift 1"
@@ -48,6 +49,7 @@ class OrderIn(BaseModel):
     channel: str
     slot: Optional[str] = None
     waiter: Optional[str] = None
+    platform_ref: Optional[str] = None
     lines: List[LineIn]
 
 class TableTransferIn(BaseModel):

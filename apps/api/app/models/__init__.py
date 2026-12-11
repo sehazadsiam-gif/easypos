@@ -80,6 +80,8 @@ class Order(Base):
     channel = Column(String)
     slot = Column(String)
     waiter = Column(String, nullable=True)
+    platform_ref = Column(String, nullable=True)   # order number on Foodpanda / Pathao / Foodi
+    commission = Column(Integer, default=0)        # platform commission in paisa
     status = Column(String, default="open")
     subtotal = Column(Integer)
     vat = Column(Integer)
@@ -238,6 +240,26 @@ class VoidRefund(Base):
     amount = Column(Integer)
     approved_by = Column(Integer, ForeignKey("users.id"))
     created_at = Column(DateTime, default=now)
+
+class ChannelSetting(Base):
+    """Per sales channel (foodpanda, pathao, foodi, ...): commission and how VAT is charged."""
+    __tablename__ = "channel_settings"
+    id = Column(Integer, primary_key=True)
+    tenant_id = Column(Integer, index=True)
+    channel = Column(String, index=True)
+    commission_pct = Column(Float, default=0.0)
+    prices_include_vat = Column(Boolean, default=True)
+    __table_args__ = (UniqueConstraint("tenant_id", "channel"),)
+
+class ItemChannelPrice(Base):
+    """A menu item's price on one channel (e.g. its Foodpanda price), in paisa."""
+    __tablename__ = "item_channel_prices"
+    id = Column(Integer, primary_key=True)
+    tenant_id = Column(Integer, index=True)
+    item_id = Column(Integer, ForeignKey("items.id"), index=True)
+    channel = Column(String, index=True)
+    price = Column(Integer)
+    __table_args__ = (UniqueConstraint("tenant_id", "item_id", "channel"),)
 
 class TableLayout(Base):
     __tablename__ = "table_layouts"

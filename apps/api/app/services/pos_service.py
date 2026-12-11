@@ -58,6 +58,7 @@ def generate_print_jobs(db, tenant_id: int, order: Order, lines: List[Line], rep
         text_lines = [
             f"=== {prefix}KOT: {station.upper()} ===",
             f"Order #{order.id} | Slot: {order.slot or '-'} | Ch: {order.channel}",
+        ] + ([f"{(order.channel or '').upper()} ORDER: {order.platform_ref}"] if getattr(order, "platform_ref", None) else []) + [
             f"Waiter: {order.waiter or '-'}",
             f"Time: {ts}",
             "--------------------------------",
@@ -86,6 +87,7 @@ def generate_print_jobs(db, tenant_id: int, order: Order, lines: List[Line], rep
         f"Mushak Invoice / Receipt {prefix}",
         f"Order #{order.id} | Slot: {order.slot or '-'}",
         f"Channel: {(order.channel or 'dine_in').replace('_', ' ').title()}",
+    ] + ([f"Platform order: {order.platform_ref}"] if getattr(order, "platform_ref", None) else []) + [
         f"Date: {ts}",
         "--------------------------------",
     ]
@@ -94,7 +96,8 @@ def generate_print_jobs(db, tenant_id: int, order: Order, lines: List[Line], rep
         bill_lines.append(f"{l.name:<18} x{l.qty:>2} ৳{(up * l.qty)/100:>7.2f}")
     bill_lines.append("--------------------------------")
     bill_lines.append(f"Subtotal:          ৳{subtotal/100:.2f}")
-    bill_lines.append(f"VAT:               ৳{vat/100:.2f}")
+    vat_incl = total == subtotal + vat and service == 0 and sum((l.unit_price or 0) * (l.qty or 0) for l in lines) == total
+    bill_lines.append(f"VAT{' (incl.)' if vat_incl else ':      '}        ৳{vat/100:.2f}")
     if service > 0:
         bill_lines.append(f"Service Charge:    ৳{service/100:.2f}")
     bill_lines.append(f"Grand Total:       ৳{total/100:.2f}")

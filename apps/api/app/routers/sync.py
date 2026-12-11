@@ -2,6 +2,7 @@ from fastapi import APIRouter, Depends
 from app.dependencies import get_db, auth, apply_postgres_rls
 from app.models import Order, Line, Payment, Item
 from app.schemas import SyncBatchIn
+from app.services.pricing import price_order
 from app.services.pos_service import generate_print_jobs, deduct_inventory_for_order
 from app.routers.shifts import cur
 from app.routers.orders import ser
@@ -28,20 +29,11 @@ def sync_outbox(b: SyncBatchIn, u=Depends(auth), db=Depends(get_db)):
                 results.append({"client_uuid": uuid, "status": "error", "error": "No open shift"})
                 continue
             try:
-                lines, sub = [], 0
-                for l in data.get("lines", []):
-                    item_id = l.get("item_id")
-                    qty = l.get("qty", 1)
-                    item_obj = db.get(Item, item_id)
-                    if item_obj and item_obj.tenant_id == t and qty > 0:
-                        price = item_obj.price or 0
-                        sub += price * qty
-                        lines.append(Line(tenant_id=t, item_id=item_obj.id, name=item_obj.name, qty=qty, unit_price=price, station=item_obj.station))
-                if not lines:
+                try:
+                    lines, tot = price_order(db, t, data.get("channel"), [(l.get("item_id"), l.get("qty", 1)) for l in data.get("lines", [])])
+                except ValueError:
                     results.append({"client_uuid": uuid, "status": "error", "error": "Empty or invalid items"})
                     continue
-                svc = round(sub * SVC / 100) if data.get("channel") == "dine_in" else 0
-                vat = round(sub * VAT / 100)
                 o = Order(
                     tenant_id=t,
                     shift_id=s.id,
@@ -49,10 +41,12 @@ def sync_outbox(b: SyncBatchIn, u=Depends(auth), db=Depends(get_db)):
                     channel=data.get("channel"),
                     slot=data.get("slot"),
                     waiter=data.get("waiter"),
-                    subtotal=sub,
-                    vat=vat,
-                    service=svc,
-                    total=sub + vat + svc
+                    platform_ref=(str(data.get("platform_ref") or "").strip()[:40] or None),
+                    subtotal=tot["subtotal"],
+                    vat=tot["vat"],
+                    service=tot["service"],
+                    total=tot["total"],
+                    commission=tot["commission"],
                 )
                 db.add(o)
                 db.flush()

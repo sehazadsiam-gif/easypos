@@ -1,7 +1,8 @@
 import uuid
 from fastapi import APIRouter, Depends, HTTPException, Query
 from app.dependencies import get_db, auth, apply_postgres_rls, verify_owner_password
-from app.models import Item, Recipe, RecipeItem, InventoryBatchLine
+from app.models import Item, Recipe, RecipeItem, InventoryBatchLine, ItemChannelPrice
+from app.services.pricing import DELIVERY_CHANNELS
 from app.schemas import ItemIn, ItemUpdateIn, OwnerActionIn, BulkPriceIn
 from app.security import check_rate_limit, record_failed_attempt, clear_rate_limit
 from app.services.inventory_service import validate_barcode, get_approved_recipe, compute_recipe_cost
@@ -112,6 +113,9 @@ def bulk_price(b: BulkPriceIn, u=Depends(auth), db=Depends(get_db)):
         raise HTTPException(400, "No prices given")
     if len(b.prices) > 500:
         raise HTTPException(400, "Too many prices in one go (max 500)")
+    channel = (b.channel or "").strip().lower() or None
+    if channel and channel not in DELIVERY_CHANNELS:
+        raise HTTPException(400, f"Unknown delivery app '{b.channel}'")
     apply_postgres_rls(db, u["tid"])
 
     rate_key = f"bulkprice:{u['tid']}:{u['uid']}"
@@ -130,7 +134,7 @@ def bulk_price(b: BulkPriceIn, u=Depends(auth), db=Depends(get_db)):
         if line.item_id in seen:
             raise HTTPException(400, f"Item {line.item_id} is listed twice")
         seen.add(line.item_id)
-        if line.price <= 0:
+        if line.price < 0 or (line.price == 0 and not channel):
             raise HTTPException(400, f"Price for item {line.item_id} must be more than 0")
         it = db.query(Item).filter_by(tenant_id=u["tid"], id=line.item_id).first()
         if not it:
@@ -138,10 +142,27 @@ def bulk_price(b: BulkPriceIn, u=Depends(auth), db=Depends(get_db)):
         updates.append((it, line.price))
 
     changed = []
-    for it, price in updates:
-        if it.price != price:
-            changed.append({"id": it.id, "name": it.name, "old_price": it.price, "new_price": price})
-            it.price = price
+    if channel:
+        existing = {r.item_id: r for r in db.query(ItemChannelPrice).filter_by(tenant_id=u["tid"], channel=channel).all()}
+        for it, price in updates:
+            row = existing.get(it.id)
+            old = row.price if row else None
+            if price == 0:
+                if row:
+                    db.delete(row)
+                    changed.append({"id": it.id, "name": it.name, "old_price": old, "new_price": None})
+                continue
+            if old != price:
+                if row:
+                    row.price = price
+                else:
+                    db.add(ItemChannelPrice(tenant_id=u["tid"], item_id=it.id, channel=channel, price=price))
+                changed.append({"id": it.id, "name": it.name, "old_price": old, "new_price": price})
+    else:
+        for it, price in updates:
+            if it.price != price:
+                changed.append({"id": it.id, "name": it.name, "old_price": it.price, "new_price": price})
+                it.price = price
     db.commit()
     return {"updated": len(changed), "unchanged": len(updates) - len(changed), "changes": changed}
 

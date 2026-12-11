@@ -3,7 +3,7 @@ import React, { useEffect, useState } from "react";
 // Daily sales report: one business day (Dhaka) or a date range.
 
 const tk = (p) => "৳" + Math.round((p || 0) / 100).toLocaleString("en-IN");
-const PAY_NAMES = { cash: "Cash", card: "Card", mfs: "bKash / Nagad (MFS)", foodpanda: "Foodpanda", other: "Other" };
+const PAY_NAMES = { cash: "Cash", card: "Card", mfs: "bKash / Nagad (MFS)", foodpanda: "Foodpanda", pathao: "Pathao", foodi: "Foodi", other: "Other" };
 
 function addDays(iso, n) {
   const d = new Date(iso + "T00:00:00Z");
@@ -116,12 +116,19 @@ export default function ReportsView({ token, api, onBack }) {
             <Card label="Orders" value={r.orders} sub={`Average ${tk(r.avg_order)}`} />
             <Card label="VAT collected" value={tk(r.total_vat)} sub={`Service charge ${tk(r.total_service)}`} />
             <Card label="Food cost" value={`${r.food_cost_pct}%`} sub={`${tk(r.total_cost)} of ${tk(r.subtotal)} food sales`} />
+            {r.total_commission > 0 && (
+              <Card label="Delivery apps keep" value={tk(r.total_commission)} sub={`You receive ${tk(r.net_after_commission)}`} />
+            )}
             <Card label="Voids / refunds" value={tk(r.voids_refunds_total)} sub={`${r.voids_refunds_count} record${r.voids_refunds_count === 1 ? "" : "s"}`} />
           </div>
 
           <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(300px, 1fr))", gap: "0.8rem", marginBottom: "1rem" }}>
             <Breakdown title="By channel" total={r.total}
-              rows={r.channels.map((c) => ({ label: c.name, note: `${c.orders} order${c.orders === 1 ? "" : "s"}`, amount: c.total }))} />
+              rows={r.channels.map((c) => ({
+                label: c.name,
+                note: `${c.orders} order${c.orders === 1 ? "" : "s"}${c.commission ? ` · app keeps ${tk(c.commission)}, you get ${tk(c.net)}` : ""}`,
+                amount: c.total,
+              }))} />
             <Breakdown title="By payment" total={r.total}
               rows={Object.entries(r.by_payment).sort((a, b) => b[1] - a[1]).map(([m, v]) => ({ label: PAY_NAMES[m] || m, amount: v }))} />
             <Breakdown title="By shift" total={r.total}

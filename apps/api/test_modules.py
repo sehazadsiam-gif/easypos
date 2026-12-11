@@ -274,3 +274,89 @@ def test_daily_report_only_counts_the_chosen_day():
     # Day boundary: 03:59 Dhaka belongs to the day before, 04:00 to the same day
     s, e = day_window(today)
     assert business_day(s) == today and business_day(s - timedelta(minutes=1)) == today - timedelta(days=1)
+
+
+def test_delivery_app_price_vat_included_commission_and_platform_ref():
+    from app import database
+    from app.routers.reports import business_day
+    h = {"Authorization": f"Bearer {get_auth_token('owner')}"}
+    mgr = {"Authorization": f"Bearer {get_auth_token('manager')}"}
+    if not client.get("/shifts/current", headers=h).json():
+        client.post("/shifts/open", json={"label": "Delivery Shift", "opening_cash": 0}, headers=h)
+    r = client.post("/items", json={"name": f"FP Wings {uuid.uuid4().hex[:6]}", "category": "Test", "price": 38000,
+                                    "barcode": f"MENU-FP-{uuid.uuid4().hex[:6].upper()}"}, headers=h)
+    assert r.status_code == 200
+    item_id = r.json()["id"]
+
+    # Settings: owner only, delivery apps only, 0-100%
+    assert client.put("/channels/foodpanda", json={"commission_pct": 30}, headers=mgr).status_code == 403
+    assert client.put("/channels/dine_in", json={"commission_pct": 5}, headers=h).status_code == 400
+    assert client.put("/channels/foodpanda", json={"commission_pct": 130}, headers=h).status_code == 400
+    s = client.put("/channels/foodpanda", json={"commission_pct": 30, "prices_include_vat": True}, headers=h).json()
+    assert s["commission_pct"] == 30 and s["prices_include_vat"] is True
+
+    # Foodpanda price for this item
+    body = {"owner_password": "258000", "channel": "foodpanda", "prices": [{"item_id": item_id, "price": 45000}]}
+    assert client.post("/items/bulk-price", json={**body, "channel": "uber"}, headers=h).status_code == 400
+    assert client.post("/items/bulk-price", json=body, headers=h).json()["updated"] == 1
+    chans = {c["channel"]: c for c in client.get("/channels", headers=h).json()}
+    assert chans["foodpanda"]["prices"][str(item_id)] == 45000
+    assert chans["dine_in"]["prices"] == {} and chans["dine_in"]["prices_include_vat"] is False
+    # The menu price did not change
+    assert next(i for i in client.get("/items", headers=h).json() if i["id"] == item_id)["price"] == 38000
+
+    before = client.get(f"/reports/daily?date={business_day(database.now())}", headers=h).json()
+    fp = client.post("/orders", json={"channel": "foodpanda", "client_uuid": str(uuid.uuid4()), "slot": "1",
+                                      "platform_ref": " FP-8842 ", "lines": [{"item_id": item_id, "qty": 2}]}, headers=h).json()
+    assert fp["total"] == 90000            # app price x2, VAT already inside
+    assert fp["vat"] == round(90000 * 5 / 105) and fp["subtotal"] + fp["vat"] == 90000
+    assert fp["service"] == 0
+    assert fp["commission"] == 27000       # 30%
+    assert fp["platform_ref"] == "FP-8842"
+
+    # Dine-in still uses the menu price, VAT and service on top, no commission
+    di = client.post("/orders", json={"channel": "dine_in", "client_uuid": str(uuid.uuid4()), "slot": "T2", "waiter": "A",
+                                      "lines": [{"item_id": item_id, "qty": 1}]}, headers=h).json()
+    assert di["subtotal"] == 38000 and di["total"] == 38000 + 1900 + 3800 and di["commission"] == 0
+
+    # Pathao with no app price and VAT added on top falls back to the menu price
+    client.put("/channels/pathao", json={"commission_pct": 20, "prices_include_vat": False}, headers=h)
+    pa = client.post("/orders", json={"channel": "pathao", "client_uuid": str(uuid.uuid4()), "slot": "1",
+                                      "lines": [{"item_id": item_id, "qty": 1}]}, headers=h).json()
+    assert pa["total"] == 38000 + 1900 and pa["service"] == 0 and pa["commission"] == round(39900 * 0.2)
+
+    for o, m in ((fp, "foodpanda"), (di, "cash"), (pa, "pathao")):
+        assert client.post(f"/orders/{o['id']}/pay", json={"amount": o["total"], "method": m}, headers=h).status_code == 200
+    rep = client.get(f"/reports/daily?date={business_day(database.now())}", headers=h).json()
+    assert rep["total_commission"] - before["total_commission"] == 27000 + pa["commission"]
+    fpc = next(c for c in rep["channels"] if c["channel"] == "foodpanda")
+    assert fpc["net"] == fpc["total"] - fpc["commission"]
+    assert rep["net_after_commission"] == rep["total"] - rep["total_commission"]
+
+    # The bill shows the Foodpanda order number
+    jobs = client.get("/printers/jobs", headers=h).json()
+    assert any("FP-8842" in j["payload"] for j in jobs if j["order_id"] == fp["id"])
+
+    # Removing the app price (0) goes back to the menu price
+    client.post("/items/bulk-price", json={**body, "prices": [{"item_id": item_id, "price": 0}]}, headers=h)
+    assert str(item_id) not in {c["channel"]: c for c in client.get("/channels", headers=h).json()}["foodpanda"]["prices"]
+
+    # Reset so other tests see defaults
+    client.put("/channels/foodpanda", json={"commission_pct": 0, "prices_include_vat": True}, headers=h)
+    client.put("/channels/pathao", json={"commission_pct": 0, "prices_include_vat": True}, headers=h)
+
+
+def test_offline_sync_order_uses_delivery_price():
+    h = {"Authorization": f"Bearer {get_auth_token('owner')}"}
+    if not client.get("/shifts/current", headers=h).json():
+        client.post("/shifts/open", json={"label": "Sync Shift", "opening_cash": 0}, headers=h)
+    item_id = client.post("/items", json={"name": f"Sync Item {uuid.uuid4().hex[:6]}", "category": "Test", "price": 20000,
+                                          "barcode": f"MENU-SY-{uuid.uuid4().hex[:6].upper()}"}, headers=h).json()["id"]
+    client.post("/items/bulk-price", json={"owner_password": "258000", "channel": "foodi",
+                                           "prices": [{"item_id": item_id, "price": 24000}]}, headers=h)
+    cu = str(uuid.uuid4())
+    r = client.post("/sync/outbox", json={"items": [{"action": "create_order", "client_uuid": cu, "data": {
+        "channel": "foodi", "slot": "1", "platform_ref": "FD-1", "lines": [{"item_id": item_id, "qty": 1}]}}]}, headers=h)
+    res = r.json()["results"][0] if "results" in r.json() else r.json()[0]
+    assert res["status"] == "success", res
+    assert res["order"]["total"] == 24000 and res["order"]["platform_ref"] == "FD-1"

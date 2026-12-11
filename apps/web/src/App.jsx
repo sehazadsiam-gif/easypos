@@ -3,6 +3,7 @@ import { getOutbox, queueOutbox, flushOutbox } from "./outbox";
 import { PrintableBarcodeSheet, BarcodeSvg } from "./BarcodeSheet";
 import BulkPriceImport from "./BulkPriceImport";
 import ReportsView from "./ReportsView";
+import DeliveryAppsView from "./DeliveryAppsView";
 import { InventorySuite } from "./InventorySuite";
 import { CameraScannerModal } from "./CameraScanner";
 import { ChefBazaarView, BazaarManagerView } from "./BazaarSuite";
@@ -130,6 +131,8 @@ export function CrownLogo({ size = 34, style = {} }) {
     </svg>
   );
 }
+
+const DELIVERY_CHANNELS = ["foodpanda", "pathao", "foodi"];
 
 const CHANNELS = [
   ["dine_in", "Dine In"],
@@ -293,7 +296,7 @@ function Login({ onLogin, onInstall, canInstall }) {
 }
 
 function Pay({ order, token, onDone, isOffline }) {
-  const [method, setMethod] = useState("cash");
+  const [method, setMethod] = useState(DELIVERY_CHANNELS.includes(order.channel) ? order.channel : "cash");
   const [amt, setAmt] = useState((order.total / 100).toFixed(2));
   const [err, setErr] = useState("");
 
@@ -364,7 +367,7 @@ function Pay({ order, token, onDone, isOffline }) {
       <div style={{ marginBottom: "0.8rem" }}>
         <label style={{ fontSize: "0.85rem", fontWeight: 600, color: "var(--gray)" }}>Payment Method</label>
         <div className="grid" style={{ gridTemplateColumns: "repeat(3, 1fr)", marginTop: "0.4rem" }}>
-          {["cash", "card", "mfs", "foodpanda", "other"].map((m) => (
+          {["cash", "card", "mfs", "foodpanda", "pathao", "foodi", "other"].map((m) => (
             <button
               key={m}
               type="button"
@@ -502,12 +505,24 @@ function OrderView({ channel, slot, token, cfg, onDone, onPay, isOffline }) {
   const [search, setSearch] = useState("");
   const [cart, setCart] = useState({});
   const [waiter, setWaiter] = useState("");
+  const [platformRef, setPlatformRef] = useState("");
   const [err, setErr] = useState("");
   const [showOrderCamera, setShowOrderCamera] = useState(false);
+  const [chSetting, setChSetting] = useState(null);
+  const isDelivery = DELIVERY_CHANNELS.includes(channel);
 
   useEffect(() => {
-    api("/items", token).then(setItems).catch(() => {});
-  }, [token]);
+    Promise.all([
+      api("/items", token),
+      api("/channels", token).catch(() => []),
+    ]).then(([list, chans]) => {
+      const st = chans.find((c) => c.channel === channel) || null;
+      setChSetting(st);
+      const own = (st && st.prices) || {};
+      // On a delivery app, show and charge the app's own price where one is set.
+      setItems(list.map((i) => ({ ...i, menu_price: i.price, price: own[String(i.id)] ?? i.price })));
+    }).catch(() => {});
+  }, [token, channel]);
 
   const categories = ["All", ...new Set(items.map(i => i.category || "General"))];
   const filteredItems = items.filter(i => {
@@ -519,10 +534,15 @@ function OrderView({ channel, slot, token, cfg, onDone, onPay, isOffline }) {
   });
 
   const cartTotalItems = Object.values(cart).reduce((a, b) => a + b, 0);
-  const sub = items.reduce((s, i) => s + (i.price || 0) * (cart[i.id] || 0), 0);
-  const vat = Math.round((sub * cfg.vat) / 100);
-  const svc = channel === "dine_in" ? Math.round((sub * cfg.service) / 100) : 0;
-  const total = sub + vat + svc;
+  const lineSum = items.reduce((s, i) => s + (i.price || 0) * (cart[i.id] || 0), 0);
+  // Same rule as the server (services/pricing.py): delivery apps' prices usually already include VAT.
+  const vatIncluded = !!(chSetting && chSetting.prices_include_vat);
+  const vat = vatIncluded ? Math.round((lineSum * cfg.vat) / (100 + cfg.vat)) : Math.round((lineSum * cfg.vat) / 100);
+  const sub = vatIncluded ? lineSum - vat : lineSum;
+  const svc = !vatIncluded && channel === "dine_in" ? Math.round((lineSum * cfg.service) / 100) : 0;
+  const total = vatIncluded ? lineSum : lineSum + vat + svc;
+  const commissionPct = (chSetting && chSetting.commission_pct) || 0;
+  const commission = Math.round((total * commissionPct) / 100);
 
   const add = (id, d) => setCart((c) => ({ ...c, [id]: Math.max(0, (c[id] || 0) + d) }));
   const clearCart = () => setCart({});
@@ -535,7 +555,7 @@ function OrderView({ channel, slot, token, cfg, onDone, onPay, isOffline }) {
     if (channel === "dine_in" && !waiter) return setErr("Please select or enter the server/waiter name");
 
     const client_uuid = crypto.randomUUID();
-    const payload = { client_uuid, channel, slot, waiter, lines };
+    const payload = { client_uuid, channel, slot, waiter, lines, platform_ref: platformRef.trim() || undefined };
 
     if (isOffline) {
       queueOutbox("create_order", payload, client_uuid);
@@ -546,10 +566,12 @@ function OrderView({ channel, slot, token, cfg, onDone, onPay, isOffline }) {
         channel,
         slot,
         waiter,
+        platform_ref: platformRef.trim() || null,
         subtotal: sub,
         vat,
         service: svc,
         total,
+        commission,
         status: "open"
       };
       payNow ? onPay(mockOrder) : onDone();
@@ -705,7 +727,7 @@ function OrderView({ channel, slot, token, cfg, onDone, onPay, isOffline }) {
           <div>
             <h2 style={{ margin: 0, fontSize: "1.3rem", color: "var(--brand-primary)" }}>{slot || "Order Ticket"}</h2>
             <div style={{ fontSize: "0.8rem", color: "var(--ink-muted)" }}>
-              Channel: <b>{channel === "dine_in" ? "Dine In" : channel}</b> · {cartTotalItems} items
+              Channel: <b>{CHANNELS.find(([k]) => k === channel)?.[1] || channel}</b> · {cartTotalItems} items
             </div>
           </div>
           {cartTotalItems > 0 && (
@@ -717,6 +739,18 @@ function OrderView({ channel, slot, token, cfg, onDone, onPay, isOffline }) {
             </button>
           )}
         </div>
+
+        {isDelivery && (
+          <p style={{ margin: "0 0 0.8rem 0" }}>
+            <input
+              placeholder={`${CHANNELS.find(([k]) => k === channel)?.[1] || channel} order number (e.g. 8842)`}
+              value={platformRef}
+              onChange={(e) => setPlatformRef(e.target.value)}
+              maxLength={40}
+              style={{ width: "100%", padding: "0.6rem 0.9rem", fontWeight: 500 }}
+            />
+          </p>
+        )}
 
         {channel === "dine_in" && (
           <p style={{ margin: "0 0 0.8rem 0" }}>
@@ -765,7 +799,7 @@ function OrderView({ channel, slot, token, cfg, onDone, onPay, isOffline }) {
             <span style={{ fontWeight: 600, color: "var(--ink)" }}>{tk(sub)}</span>
           </div>
           <div className="row" style={{ marginBottom: "0.35rem", color: "var(--ink-muted)" }}>
-            <span>Mushak VAT ({cfg.vat}%)</span>
+            <span>Mushak VAT ({cfg.vat}%{vatIncluded ? ", included in price" : ""})</span>
             <span style={{ fontWeight: 600, color: "var(--ink)" }}>{tk(vat)}</span>
           </div>
           {svc > 0 && (
@@ -778,6 +812,12 @@ function OrderView({ channel, slot, token, cfg, onDone, onPay, isOffline }) {
             <span>Grand Total</span>
             <span>{tk(total)}</span>
           </div>
+          {commission > 0 && (
+            <div className="row" style={{ marginTop: "0.35rem", fontSize: "0.85rem", color: "var(--ink-muted)" }}>
+              <span>App commission ({commissionPct}%) · you receive</span>
+              <span style={{ fontWeight: 700 }}>{tk(total - commission)}</span>
+            </div>
+          )}
         </div>
 
         {err && (
@@ -1250,7 +1290,7 @@ function TableLayoutEditor({ token, onBack }) {
   );
 }
 
-function BarcodeCatalogView({ token, onBack }) {
+function BarcodeCatalogView({ token, onBack, openBulk = false }) {
   const [tab, setTab] = useState("all");
   const [subCat, setSubCat] = useState("All");
   const [search, setSearch] = useState("");
@@ -1258,7 +1298,7 @@ function BarcodeCatalogView({ token, onBack }) {
   const [ingredients, setIngredients] = useState([]);
   const [loading, setLoading] = useState(true);
   const [selectedBarcode, setSelectedBarcode] = useState(null);
-  const [showBulkPrice, setShowBulkPrice] = useState(false);
+  const [showBulkPrice, setShowBulkPrice] = useState(openBulk);
 
   const reloadDishes = () => api("/items", token).then(setDishes).catch(() => {});
 
@@ -1978,6 +2018,16 @@ export default function App() {
                 </div>
               </button>
 
+              <button className="tile" onClick={() => setView({ name: "delivery_apps" })} style={{ minHeight: "125px" }}>
+                <div style={{ width: "38px", height: "38px", borderRadius: "10px", background: "var(--brand-light)", display: "flex", alignItems: "center", justifyContent: "center", color: "var(--brand-primary)" }}>
+                  <IconDelivery size={20} />
+                </div>
+                <div>
+                  <div style={{ fontSize: "1.15rem", fontWeight: 800, color: "var(--brand-primary)" }}>Delivery Apps</div>
+                  <span style={{ fontSize: "0.82rem", color: "var(--ink-muted)" }}>Foodpanda, Pathao, Foodi: prices & commission</span>
+                </div>
+              </button>
+
               <button className="tile" onClick={() => setView({ name: "barcode_catalog" })} style={{ minHeight: "125px", border: "1.5px solid var(--brand-primary)", background: "rgba(79, 70, 229, 0.04)" }}>
                 <div style={{ width: "38px", height: "38px", borderRadius: "10px", background: "var(--brand-light)", display: "flex", alignItems: "center", justifyContent: "center", color: "var(--brand-primary)" }}>
                   <IconBarcode size={20} />
@@ -2075,7 +2125,10 @@ export default function App() {
 
         {!isChef && view.name === "inventory" && <InventorySuite token={token} api={api} userRole={me.role} onBack={home} />}
         {!isChef && view.name === "table_editor" && <TableLayoutEditor token={token} onBack={home} />}
-        {!isChef && view.name === "barcode_catalog" && <BarcodeCatalogView token={token} onBack={home} />}
+        {!isChef && view.name === "barcode_catalog" && <BarcodeCatalogView token={token} onBack={home} openBulk={!!view.bulk} />}
+        {!isChef && view.name === "delivery_apps" && (
+          <DeliveryAppsView token={token} api={api} onBack={home} onOpenPrices={() => setView({ name: "barcode_catalog", bulk: true })} />
+        )}
         {!isChef && view.name === "reports" && <ReportsView token={token} api={api} onBack={home} />}
       </main>
     </>

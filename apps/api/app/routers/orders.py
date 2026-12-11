@@ -5,6 +5,7 @@ from app.models import Order, Line, Payment, Item, User, VoidRefund
 from app.schemas import OrderIn, PayIn, VoidRefundIn, TableTransferIn
 from app.security import check_rate_limit, record_failed_attempt, clear_rate_limit
 from app.services.pos_service import deduct_inventory_for_order, generate_print_jobs
+from app.services.pricing import price_order
 
 router = APIRouter(prefix="/orders", tags=["orders"])
 
@@ -15,6 +16,8 @@ def ser(o, db=None):
         "channel": o.channel,
         "slot": o.slot,
         "waiter": o.waiter,
+        "platform_ref": o.platform_ref,
+        "commission": o.commission or 0,
         "status": o.status,
         "subtotal": o.subtotal,
         "vat": o.vat,
@@ -51,19 +54,11 @@ def create_order(b: OrderIn, u=Depends(auth), db=Depends(get_db)):
     if not s:
         raise HTTPException(400, "Open a shift first")
     
-    lines, sub = [], 0
-    for l in b.lines:
-        it = db.get(Item, l.item_id)
-        if not it or it.tenant_id != t or l.qty < 1:
-            raise HTTPException(400, "Bad item")
-        price = it.price or 0
-        sub += price * l.qty
-        lines.append(Line(tenant_id=t, item_id=it.id, name=it.name, qty=l.qty, unit_price=price, station=it.station))
-    if not lines:
-        raise HTTPException(400, "Empty order")
-    
-    svc = round(sub * SVC / 100) if b.channel == "dine_in" else 0
-    vat = round(sub * VAT / 100)
+    try:
+        lines, tot = price_order(db, t, b.channel, [(l.item_id, l.qty) for l in b.lines])
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    platform_ref = (b.platform_ref or "").strip()[:40] or None
     try:
         o = Order(
             tenant_id=t,
@@ -73,10 +68,12 @@ def create_order(b: OrderIn, u=Depends(auth), db=Depends(get_db)):
             channel=b.channel,
             slot=b.slot,
             waiter=b.waiter,
-            subtotal=sub,
-            vat=vat,
-            service=svc,
-            total=sub + vat + svc
+            platform_ref=platform_ref,
+            subtotal=tot["subtotal"],
+            vat=tot["vat"],
+            service=tot["service"],
+            total=tot["total"],
+            commission=tot["commission"],
         )
         db.add(o)
         db.flush()

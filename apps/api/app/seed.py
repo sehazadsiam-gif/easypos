@@ -30,6 +30,8 @@ def _ensure_columns():
         ("stock_ledger", "reason", "VARCHAR"),
         ("orders", "branch_id", "INTEGER"),
         ("orders", "waiter", "VARCHAR"),
+        ("orders", "platform_ref", "VARCHAR"),
+        ("orders", "commission", "INTEGER DEFAULT 0"),
         ("lines", "station", "VARCHAR DEFAULT 'kitchen'"),
         ("stock_movements", "ref_order_id", "INTEGER"),
         ("stock_movements", "ref_trip_id", "INTEGER"),

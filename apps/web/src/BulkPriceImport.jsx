@@ -1,13 +1,13 @@
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 
 // Bulk menu price update for the owner.
 // Paste lines like "Americano, 210" or a CSV with a header (id / name / price columns).
 // Prices are typed in taka; the API stores paisa.
 
 const norm = (s) => String(s || "").toLowerCase().replace(/\s+/g, " ").trim();
-const toPaisa = (v) => {
-  const n = parseFloat(String(v || "").replace(/[৳\s]/g, "").replace(/tk/i, ""));
-  return Number.isFinite(n) && n > 0 ? Math.round(n * 100) : null;
+const toPaisa = (v, allowZero = false) => {
+  const n = parseFloat(String(v ?? "").replace(/[৳\s]/g, "").replace(/tk/i, ""));
+  return Number.isFinite(n) && (n > 0 || (allowZero && n === 0)) ? Math.round(n * 100) : null;
 };
 const taka = (p) => (p != null ? "৳" + (p / 100).toLocaleString("en-IN", { maximumFractionDigits: 2 }) : "—");
 
@@ -25,7 +25,7 @@ function splitLine(line) {
   return out;
 }
 
-export function parsePriceText(text, items) {
+export function parsePriceText(text, items, allowZero = false) {
   const lines = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
   if (!lines.length) return [];
   const byId = new Map(items.map((i) => [i.id, i]));
@@ -60,7 +60,7 @@ export function parsePriceText(text, items) {
       if (rest.length > 1 && /^\d+$/.test(rest[0])) { id = parseInt(rest[0], 10); name = rest[1]; }
       else name = rest.join(", ");
     }
-    const price = toPaisa(priceCell);
+    const price = toPaisa(priceCell, allowZero);
     const byNameHit = byName.get(norm(name));
     const ambiguous = !(Number.isInteger(id) && byId.get(id)) && byNameHit === "ambiguous";
     const item = (Number.isInteger(id) && byId.get(id)) || (byNameHit && byNameHit !== "ambiguous" ? byNameHit : null);
@@ -68,6 +68,7 @@ export function parsePriceText(text, items) {
     if (ambiguous) status = "ambiguous";
     else if (!item) status = "missing";
     else if (price == null) status = "bad";
+    else if (price === 0) status = item.price == null ? "same" : "remove";
     else if (item.price === price) status = "same";
     return { raw, name: item ? item.name : name, item, price, status };
   });
@@ -76,20 +77,37 @@ export function parsePriceText(text, items) {
 const STATUS = {
   change: ["Will update", "#065f46", "#d1fae5"],
   same: ["Already this price", "#475569", "#f1f5f9"],
+  remove: ["Remove app price (use menu price)", "#92400e", "#fef3c7"],
   missing: ["No matching item", "#991b1b", "#fee2e2"],
   ambiguous: ["Two items have this name, use the id", "#991b1b", "#fee2e2"],
   bad: ["Price not readable", "#991b1b", "#fee2e2"],
 };
 
-export default function BulkPriceImport({ token, api, items, onSaved, onClose }) {
+const LISTS = [["", "Menu (dine-in & takeaway)"], ["foodpanda", "Foodpanda"], ["pathao", "Pathao"], ["foodi", "Foodi"]];
+
+export default function BulkPriceImport({ token, api, items: menuItems, onSaved, onClose }) {
+  const [list, setList] = useState("");
+  const [appPrices, setAppPrices] = useState({});
   const [text, setText] = useState("");
   const [pw, setPw] = useState("");
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState("");
   const [err, setErr] = useState("");
 
-  const rows = useMemo(() => parsePriceText(text, items), [text, items]);
-  const toSave = rows.filter((r) => r.status === "change");
+  const loadAppPrices = () =>
+    api("/channels", token)
+      .then((cs) => setAppPrices(Object.fromEntries(cs.map((c) => [c.channel, c.prices || {}]))))
+      .catch(() => {});
+  useEffect(() => { loadAppPrices(); }, [token]);
+
+  // "price" is the current price on the chosen list (null = not set: the menu price is used)
+  const items = useMemo(
+    () => (list ? menuItems.map((i) => ({ ...i, price: (appPrices[list] || {})[String(i.id)] ?? null })) : menuItems),
+    [list, menuItems, appPrices]
+  );
+  const listName = LISTS.find(([k]) => k === list)[1];
+  const rows = useMemo(() => parsePriceText(text, items, !!list), [text, items, list]);
+  const toSave = rows.filter((r) => r.status === "change" || r.status === "remove");
   const dupIds = new Set(toSave.map((r) => r.item.id)).size !== toSave.length;
 
   const downloadCurrent = () => {
@@ -99,7 +117,7 @@ export default function BulkPriceImport({ token, api, items, onSaved, onClose })
       .join("\n");
     const a = document.createElement("a");
     a.href = URL.createObjectURL(new Blob([csv], { type: "text/csv" }));
-    a.download = "menu-prices.csv";
+    a.download = `${list || "menu"}-prices.csv`;
     a.click();
   };
 
@@ -118,10 +136,12 @@ export default function BulkPriceImport({ token, api, items, onSaved, onClose })
     try {
       const r = await api("/items/bulk-price", token, {
         owner_password: pw,
+        channel: list || undefined,
         prices: toSave.map((x) => ({ item_id: x.item.id, price: x.price })),
       });
-      setMsg(`Saved ${r.updated} price${r.updated === 1 ? "" : "s"}.`);
+      setMsg(`Saved ${r.updated} ${listName} price${r.updated === 1 ? "" : "s"}.`);
       setPw(""); setText("");
+      if (list) loadAppPrices();
       onSaved && onSaved();
     } catch (e) {
       setErr(e.message);
@@ -145,6 +165,19 @@ export default function BulkPriceImport({ token, api, items, onSaved, onClose })
           <button className="secondary" onClick={onClose}>Close</button>
         </div>
       </div>
+      <div style={{ display: "flex", alignItems: "center", gap: "0.5rem", margin: "0.7rem 0 0.2rem", flexWrap: "wrap" }}>
+        <b style={{ fontSize: "0.9rem" }}>Price list:</b>
+        {LISTS.map(([k, n]) => (
+          <button key={k || "menu"} className={list === k ? "primary" : "secondary"} onClick={() => { setList(k); setMsg(""); setErr(""); }}
+            style={{ padding: "0.3rem 0.8rem", minHeight: 30 }}>{n}</button>
+        ))}
+      </div>
+      {list && (
+        <p style={{ margin: "0.3rem 0", fontSize: "0.85rem", color: "#92400e" }}>
+          These prices are used only for {listName} orders. Items with no {listName} price use the menu price.
+          A price of 0 removes an item's {listName} price.
+        </p>
+      )}
       <p style={{ margin: "0.5rem 0", color: "var(--ink-muted)", fontSize: "0.88rem" }}>
         One item per line, price in taka: <code>Americano, 210</code>. You can also paste from a spreadsheet,
         or open the downloaded CSV after editing its <b>price</b> column. Items are matched by id or exact name.
@@ -162,8 +195,9 @@ export default function BulkPriceImport({ token, api, items, onSaved, onClose })
           <div style={{ margin: "0.6rem 0", fontSize: "0.88rem", display: "flex", gap: "1rem", flexWrap: "wrap" }}>
             <span><b>{counts.change || 0}</b> will update</span>
             <span><b>{counts.same || 0}</b> already correct</span>
-            {rows.length - (counts.change || 0) - (counts.same || 0) > 0 && (
-              <span style={{ color: "#991b1b" }}><b>{rows.length - (counts.change || 0) - (counts.same || 0)}</b> skipped (see red rows)</span>
+            {counts.remove > 0 && <span><b>{counts.remove}</b> app price{counts.remove === 1 ? "" : "s"} removed</span>}
+            {rows.length - (counts.change || 0) - (counts.same || 0) - (counts.remove || 0) > 0 && (
+              <span style={{ color: "#991b1b" }}><b>{rows.length - (counts.change || 0) - (counts.same || 0) - (counts.remove || 0)}</b> skipped (see red rows)</span>
             )}
           </div>
           <div style={{ maxHeight: 320, overflow: "auto", border: "1px solid var(--line)", borderRadius: 8 }}>
@@ -206,7 +240,7 @@ export default function BulkPriceImport({ token, api, items, onSaved, onClose })
           style={{ padding: "0.5rem", minWidth: 200 }}
         />
         <button className="primary" onClick={save} disabled={busy || !toSave.length}>
-          {busy ? "Saving…" : `Save ${toSave.length} price${toSave.length === 1 ? "" : "s"}`}
+          {busy ? "Saving…" : `Save ${toSave.length} ${list ? listName + " " : ""}price${toSave.length === 1 ? "" : "s"}`}
         </button>
         {msg && <span style={{ color: "#065f46", fontWeight: 700 }}>{msg}</span>}
         {err && <span style={{ color: "#991b1b", fontWeight: 700 }}>{err}</span>}

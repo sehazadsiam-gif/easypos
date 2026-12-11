@@ -5,7 +5,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse
 from app.database import VAT, SVC
 from app.seed import seed
-from app.routers import auth, items, shifts, orders, reports, inventory, management, sync, realtime, recipes, batches, bazaar, backups, cctv
+from app.routers import auth, items, shifts, orders, reports, inventory, management, sync, realtime, recipes, batches, bazaar, backups, cctv, channels
 
 app = FastAPI(title="Crown Point of Sale API", version="2.1.0")
 
@@ -56,7 +56,7 @@ def config():
     }
 
 # Register all routers both directly and with /api prefix for compatibility
-all_routers = [auth, items, shifts, orders, reports, inventory, recipes, batches, management, sync, realtime, bazaar, backups, cctv]
+all_routers = [auth, items, shifts, orders, reports, inventory, recipes, batches, management, sync, realtime, bazaar, backups, cctv, channels]
 for r in all_routers:
     app.include_router(r.router)
     app.include_router(r.router, prefix="/api")
