@@ -5,3 +5,6 @@ __pycache__
 dist
 .env
 docker-compose.override.yml
+
+# Print agent config on the café PC (has a password)
+apps/print-agent/printers.json

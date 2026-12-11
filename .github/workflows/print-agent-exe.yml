@@ -1,0 +1,56 @@
+# Builds CrownPrint.exe (the café PC print agent) on Windows and publishes it
+# as the "print-agent" release, so there is always one download link:
+#   https://github.com/<owner>/<repo>/releases/tag/print-agent
+name: Build CrownPrint.exe
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "apps/print-agent/**"
+      - ".github/workflows/print-agent-exe.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: print-agent-exe
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: apps/print-agent
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install pyinstaller==6.11.1
+      - name: Build
+        run: pyinstaller --onefile --console --name CrownPrint agent.py
+      - name: Smoke test (prints the printer routing without any printers)
+        shell: pwsh
+        run: |
+          $env:APPDATA = "$env:RUNNER_TEMP"
+          .\dist\CrownPrint.exe --test
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CrownPrint
+          path: apps/print-agent/dist/CrownPrint.exe
+      - name: Publish to the print-agent release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: print-agent
+          name: CrownPrint (café print agent)
+          body: |
+            Download **CrownPrint.exe** below and double-click it on the café PC.
+            The first time, it asks for the Cashier password, finds the printers by itself,
+            prints PRINTER 1 / PRINTER 2 on each, and asks which one is in the kitchen.
+            Built from ${{ github.sha }}.
+          files: apps/print-agent/dist/CrownPrint.exe
+          make_latest: false

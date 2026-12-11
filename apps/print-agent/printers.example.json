@@ -1,12 +1,13 @@
 {
   "api_url": "https://crownpointofsale.online/api",
   "poll_interval": 3,
+  "max_job_age_min": 60,
   "tenant": "crown",
-  "emp_id": "1001",
-  "password": "CHANGE_TO_YOUR_PASSWORD",
+  "emp_id": "1003",
+  "password": "CASHIER_PASSWORD_HERE",
   "printers": {
     "kitchen": "192.168.1.50:9100",
-    "bar": "192.168.1.51:9100",
+    "bar": "",
     "counter": "192.168.1.52:9100"
   }
 }
