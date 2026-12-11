@@ -2,6 +2,7 @@ import { useState, useEffect } from "react";
 import { getOutbox, queueOutbox, flushOutbox } from "./outbox";
 import { PrintableBarcodeSheet, BarcodeSvg } from "./BarcodeSheet";
 import BulkPriceImport from "./BulkPriceImport";
+import ReportsView from "./ReportsView";
 import { InventorySuite } from "./InventorySuite";
 import { CameraScannerModal } from "./CameraScanner";
 import { ChefBazaarView, BazaarManagerView } from "./BazaarSuite";
@@ -1699,12 +1700,7 @@ export default function App() {
     } catch (e) { setMsg(e.message); }
   };
 
-  const report = async () => {
-    try {
-      const r = await api("/reports/daily", token);
-      setMsg(`Total Sales: ${tk(r.total)} | Mushak VAT: ${tk(r.total_vat)} | Food Cost: ${tk(r.total_cost)} (${r.food_cost_pct}%) | Shifts: ${Object.entries(r.by_shift).map(([k, v]) => `${k}: ${tk(v)}`).join(", ")}`);
-    } catch (e) { setMsg(e.message); }
-  };
+  const report = () => setView({ name: "reports" });
 
   const currentLayoutSlots = tablesLayout.length > 0 ? tablesLayout.map(t => t.id) : ["T1", "T2", "T3", "T4", "T5", "T6", "T7", "T8"];
   const slots = view.channel === "dine_in" ? currentLayoutSlots : ["1", "2", "3", "4", "5", "6"];
@@ -2080,6 +2076,7 @@ export default function App() {
         {!isChef && view.name === "inventory" && <InventorySuite token={token} api={api} userRole={me.role} onBack={home} />}
         {!isChef && view.name === "table_editor" && <TableLayoutEditor token={token} onBack={home} />}
         {!isChef && view.name === "barcode_catalog" && <BarcodeCatalogView token={token} onBack={home} />}
+        {!isChef && view.name === "reports" && <ReportsView token={token} api={api} onBack={home} />}
       </main>
     </>
   );

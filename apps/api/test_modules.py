@@ -212,3 +212,65 @@ def test_password_only_login_routes_by_role():
 
     r_bad = client.post("/auth/login", json={"tenant": "crown", "password": "wrong-pin-999"})
     assert r_bad.status_code == 401
+
+
+def test_daily_report_only_counts_the_chosen_day():
+    from datetime import timedelta
+    from app import database
+    from app.models import Order
+    from app.routers.reports import business_day, day_window
+    token = get_auth_token("owner")
+    h = {"Authorization": f"Bearer {token}"}
+    if not client.get("/shifts/current", headers=h).json():
+        client.post("/shifts/open", json={"label": "Report Shift", "opening_cash": 0}, headers=h)
+    items = [i for i in client.get("/items", headers=h).json() if i.get("price")]
+    assert items
+    item = items[0]
+
+    today = business_day(database.now())
+    before = client.get(f"/reports/daily?date={today}", headers=h).json()
+
+    def sell(channel, method, slot):
+        o = client.post("/orders", json={"channel": channel, "client_uuid": str(uuid.uuid4()), "slot": slot, "waiter": "T",
+                                         "lines": [{"item_id": item["id"], "qty": 2}]}, headers=h).json()
+        r = client.post(f"/orders/{o['id']}/pay", json={"amount": o["total"], "method": method, "client_uuid": str(uuid.uuid4())}, headers=h)
+        assert r.status_code == 200
+        return o
+
+    o1 = sell("takeaway", "cash", "1")
+    o2 = sell("foodpanda", "foodpanda", "2")
+    old = sell("dine_in", "card", "T1")
+
+    # Move one order to 3 days ago: it must not show up today
+    db = database.Session()
+    row = db.get(Order, old["id"])
+    row.created_at = row.created_at - timedelta(days=3)
+    db.commit()
+    db.close()
+
+    r = client.get(f"/reports/daily?date={today}", headers=h).json()
+    assert r["date"] == str(today)
+    assert r["total"] - before["total"] == o1["total"] + o2["total"]
+    assert r["orders"] - before["orders"] == 2
+    assert r["by_payment"].get("cash", 0) - before["by_payment"].get("cash", 0) == o1["total"]
+    assert r["by_payment"].get("foodpanda", 0) - before["by_payment"].get("foodpanda", 0) == o2["total"]
+    assert r["by_channel"].get("dine_in", 0) == before["by_channel"].get("dine_in", 0)
+    names = {c["channel"] for c in r["channels"]}
+    assert {"takeaway", "foodpanda"} <= names
+    assert any(t["name"] == item["name"] for t in r["top_items"])
+    assert sum(r["by_hour"]) == r["total"]
+
+    # The old sale is in its own day, and a range covering both days includes it
+    old_day = today - timedelta(days=3)
+    r_old = client.get(f"/reports/daily?date={old_day}", headers=h).json()
+    assert r_old["by_channel"].get("dine_in", 0) >= old["total"]
+    r_range = client.get(f"/reports/daily?date={old_day}&date_to={today}", headers=h).json()
+    assert r_range["total"] >= r["total"] + old["total"]
+
+    # Bad input
+    assert client.get("/reports/daily?date=11-12-2026", headers=h).status_code == 400
+    assert client.get(f"/reports/daily?date={today}&date_to={old_day}", headers=h).status_code == 400
+
+    # Day boundary: 03:59 Dhaka belongs to the day before, 04:00 to the same day
+    s, e = day_window(today)
+    assert business_day(s) == today and business_day(s - timedelta(minutes=1)) == today - timedelta(days=1)
